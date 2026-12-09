@@ -1,0 +1,30 @@
+{
+  "unexpected": "Something went wrong. Please try again.",
+  "unexpectedReference": "Something unexpected went wrong. Please try again. (Reference: {{reference}})",
+  "network": "Could not connect. Check your connection and try again.",
+  "languageSave": "The language changed on this device, but could not be saved to your account.",
+  "api": {
+    "INVALID_JSON": "The request body must be valid JSON.",
+    "INVALID_REQUEST": "Check the information you entered.",
+    "DATABASE_ERROR": "The service is temporarily unavailable. Please try again.",
+    "AUTH_RATE_LIMITED": "Too many attempts. Please try again later.",
+    "USERNAME_ALREADY_TAKEN": "This username is already taken.",
+    "INVALID_CREDENTIALS": "The credentials are incorrect.",
+    "UNAUTHORIZED": "Log in to continue.",
+    "USER_NOT_FOUND": "This account could not be found.",
+    "PASSWORD_UNCHANGED": "Choose a password different from your current one.",
+    "EMAIL_UNAVAILABLE": "This email address cannot be used.",
+    "EMAIL_RATE_LIMITED": "Too many requests. Please try again later.",
+    "CODE_RATE_LIMITED": "Too many attempts. Please try again later.",
+    "CODE_RESEND_WAIT": "Wait before requesting another code.",
+    "INVALID_OR_EXPIRED_CODE": "This code is invalid or has expired.",
+    "EMAIL_NOT_AVAILABLE": "No email address is saved.",
+    "EMAIL_ALREADY_VERIFIED": "This email address is already verified.",
+    "CURRENT_PASSWORD_REQUIRED": "Enter your current password.",
+    "EMAIL_UNCHANGED": "Enter a different email address.",
+    "LANGUAGE_RATE_LIMITED": "You have changed the language too many times. Please try again later.",
+    "FORBIDDEN": "You are not allowed to perform this action.",
+    "NOT_FOUND": "This resource could not be found.",
+    "INTERNAL_SERVER_ERROR": "Something went wrong. Please try again."
+  }
+}

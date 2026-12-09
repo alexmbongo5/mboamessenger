@@ -1,0 +1,53 @@
+{
+  "conversationOptions": {
+    "title": "More options",
+    "contact": "Contact details",
+    "contactFallback": "Contact",
+    "block": "Block this contact",
+    "unblock": "Unblock this contact",
+    "clear": "Clear this conversation",
+    "delete": "Delete conversation",
+    "cancel": "Cancel",
+    "close": "Close",
+    "online": "Online",
+    "onMboa": "On mboa",
+    "clearTitle": "Clear this conversation?",
+    "clearMessage": "Messages will be removed from your devices. Other participants will keep them.",
+    "clearConfirm": "Clear",
+    "blockTitle": "Block {{contact}}?",
+    "blockMessage": "You will no longer receive messages from them. Calls are not available in this version.",
+    "blockConfirm": "Block",
+    "unblockTitle": "Unblock {{contact}}?",
+    "unblockMessage": "This person will be able to message you again.",
+    "unblockConfirm": "Unblock",
+    "deleteTitle": "Delete this conversation?",
+    "deleteMessage": "It will disappear from your list and reappear if a new message arrives.",
+    "deleteConfirm": "Delete"
+  },
+  "presence": {
+    "typing": "typing…",
+    "offline": "Offline",
+    "connecting": "Connecting…",
+    "activeRecently": "Recently active",
+    "seenTodayAt": "Seen today at {{time}}",
+    "seenYesterdayAt": "Seen yesterday at {{time}}",
+    "seenOn": "Seen on {{date}}"
+  },
+  "gallery": {
+    "save": "Save",
+    "saving": "Saving…",
+    "downloadProgress": "Downloading: {{percent}}%",
+    "saved": "Saved to gallery",
+    "alreadySaved": "Already saved to gallery",
+    "errorTitle": "Unable to save",
+    "error": "This media could not be saved. Check your connection and available storage, then try again.",
+    "permissionTitle": "Permission required",
+    "permissionMessage": "mboa needs permission to add this media to your photo library.",
+    "openSettings": "Open settings",
+    "retry": "Try again",
+    "choose": "Choose media to save",
+    "photo": "Photo {{count}}",
+    "video": "Video {{count}}",
+    "close": "Close"
+  }
+}

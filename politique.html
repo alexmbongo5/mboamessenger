@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Politique de confidentialité – mboa Messenger</title>
+<meta name="description" content="Comment mboa Messenger collecte, utilise et protège vos données personnelles.">
+<meta name="color-scheme" content="light dark">
+<meta name="privacy-version" content="2026-11-25">
+<style>
+:root{
+  --bg:#F7F8F4; --surface:#EAF1EA; --text:#15231B; --muted:#4D5F54;
+  --accent:#1B5E3B; --accent-ink:#FFFFFF; --ochre:#B07A1E; --line:#CFDACF;
+  --todo-bg:#FFF1C2; --todo-text:#5B3F00;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#0C1A12; --surface:#13271B; --text:#E4EDE7; --muted:#A3B7AA;
+    --accent:#3FA56B; --accent-ink:#0C1A12; --ochre:#E3B23C; --line:#264333;
+    --todo-bg:#4A3A0A; --todo-text:#FFE9A8;
+  }
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:1rem}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--text);
+  font:1.0625rem/1.7 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+  -webkit-text-size-adjust:100%}
+a{color:var(--accent);text-underline-offset:.2em}
+a:focus-visible{outline:3px solid var(--ochre);outline-offset:2px;border-radius:2px}
+.wrap{max-width:1040px;margin:0 auto;padding:0 1.25rem}
+header.top{border-bottom:4px solid var(--accent);background:var(--surface)}
+header.top .wrap{padding-top:2.5rem;padding-bottom:2rem}
+.brand{font:800 2.25rem/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  color:var(--accent);letter-spacing:-.02em;margin:0 0 1.25rem}
+h1{font:700 clamp(1.7rem,4.5vw,2.5rem)/1.15 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  margin:0 0 .75rem;letter-spacing:-.01em}
+.meta{margin:0;color:var(--muted);font-size:.95rem}
+.layout{display:grid;gap:2rem;padding:2rem 0 4rem}
+@media (min-width:900px){
+  .layout{grid-template-columns:230px minmax(0,1fr);gap:3rem}
+  nav.toc{position:sticky;top:1.5rem;align-self:start}
+}
+nav.toc{font:.95rem/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+nav.toc p{margin:0 0 .5rem;font-weight:700}
+nav.toc ol{margin:0;padding-left:1.25rem}
+nav.toc li{margin:.3rem 0}
+main{max-width:70ch}
+.summary{background:var(--surface);border-left:4px solid var(--ochre);
+  padding:1.1rem 1.25rem;margin:0 0 2rem;border-radius:0 6px 6px 0}
+.summary h2{margin-top:0}
+h2{font:700 1.35rem/1.3 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  margin:2.5rem 0 .75rem;color:var(--accent)}
+h3{font:700 1.05rem/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:1.5rem 0 .4rem}
+p,ul{margin:.6rem 0}
+ul{padding-left:1.3rem}
+li{margin:.3rem 0}
+table{width:100%;border-collapse:collapse;margin:1rem 0;font:.95rem/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.tscroll{overflow-x:auto}
+th,td{text-align:left;vertical-align:top;padding:.6rem .7rem;border-bottom:1px solid var(--line)}
+th{background:var(--surface)}
+.todo{background:var(--todo-bg);color:var(--todo-text);padding:0 .3em;border-radius:3px;font-weight:600}
+footer{border-top:1px solid var(--line);padding:1.5rem 0 2.5rem;color:var(--muted);
+  font:.9rem/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <p class="brand">mboa</p>
+    <h1>Politique de confidentialité</h1>
+    <p class="meta">Version 1.2 · dernière mise à jour le 25 novembre 2026</p>
+  </div>
+</header>
+
+<div class="wrap layout">
+<nav class="toc" aria-label="Sommaire">
+  <p>Sommaire</p>
+  <ol>
+    <li><a href="#editeur">Qui sommes-nous</a></li>
+    <li><a href="#donnees">Données collectées</a></li>
+    <li><a href="#usage">Utilisation des données</a></li>
+    <li><a href="#partage">Destinataires</a></li>
+    <li><a href="#securite">Sécurité</a></li>
+    <li><a href="#duree">Conservation</a></li>
+    <li><a href="#droits">Vos droits</a></li>
+    <li><a href="#choix">Vos choix dans l’app</a></li>
+    <li><a href="#posts">Publications Post</a></li>
+    <li><a href="#enfants">Mineurs</a></li>
+    <li><a href="#web">Version Web</a></li>
+    <li><a href="#modifs">Modifications</a></li>
+    <li><a href="#contact">Contact</a></li>
+  </ol>
+</nav>
+
+<main>
+  <section class="summary" aria-labelledby="essentiel">
+    <h2 id="essentiel">L’essentiel en bref</h2>
+    <ul>
+      <li>Tu t’inscris avec un nom d’utilisateur, un mot de passe et une adresse e-mail. Nous ne demandons ni ton numéro de téléphone ni ton carnet d’adresses.</li>
+      <li>Ton e-mail sert uniquement à récupérer ton mot de passe.</li>
+      <li>Nous ne vendons pas tes données et nous n’affichons aucune publicité.</li>
+      <li>Tes messages sont chiffrés pendant leur transfert, mais ne sont pas encore chiffrés de bout en bout.</li>
+      <li>Tu peux supprimer des messages, bloquer un utilisateur, demander l’accès à tes données ou la suppression de ton compte à tout moment.</li>
+    </ul>
+  </section>
+
+  <p>Cette politique explique quelles données <strong>mboa Messenger</strong> (l’« application ») collecte, pourquoi, avec qui elles sont partagées et comment tu peux les contrôler. En créant un compte, tu confirmes l’avoir lue et acceptée.</p>
+
+  <h2 id="editeur">1. Qui sommes-nous</h2>
+  <p>L’application est éditée par <span class="todo">ALEXANDRE PIERRE MBONGO</span>, <span class="todo">DOUALA</span>, <span class="todo">CAMEROUN</span>. L’éditeur est responsable du traitement de tes données personnelles. Contact : <a href="mailto:contact@exemple.com"><span class="todo">alexandrembongo@icloud.com</span></a>.</p>
+
+  <h2 id="donnees">2. Données que nous collectons</h2>
+  <h3>Données de compte</h3>
+  <ul>
+    <li>Nom d’utilisateur, nom affiché, photo de profil, statut (« à propos »), langue de l’application.</li>
+    <li>Rôle du compte et état du badge de vérification. Les actions de modération et d’administration sont consignées dans un journal d’audit.</li>
+    <li>Mot de passe : nous ne conservons qu’une empreinte chiffrée (hachage avec sel), jamais le mot de passe lui-même.</li>
+    <li>Adresse e-mail et son état de vérification, utilisées uniquement pour la récupération du mot de passe.</li>
+  </ul>
+  <h3>Contenu que tu envoies</h3>
+  <ul>
+    <li>Messages texte, messages vocaux, photos, vidéos et documents envoyés dans des discussions individuelles ou de groupe.</li>
+    <li>Stories (statuts) visibles pendant 24 heures, avec la liste des personnes qui les ont vues.</li>
+    <li>Informations de groupe : nom, photo, membres et rôles.</li>
+    <li>Pour les publications Post : texte, légende, photos, vidéos, métadonnées des médias (type, taille, dimensions et durée vidéo), miniature vidéo, J’aime, commentaires, partages et signalements.</li>
+  </ul>
+  <h3>Données d’usage et techniques</h3>
+  <ul>
+    <li>États des messages (envoyé, distribué, lu), présence en ligne et dernière connexion, indicateur « écrit… ».</li>
+    <li>Appels audio et vidéo : métadonnées (participants, heure, durée, résultat). Le contenu des appels n’est pas enregistré.</li>
+    <li>Jeton de notification de ton appareil, type d’appareil et version de l’application.</li>
+    <li>Adresse IP et journaux techniques, utilisés pour la sécurité, la limitation d’abus et le diagnostic d’erreurs.</li>
+    <li>Blocages et signalements que tu effectues.</li>
+  </ul>
+  <h3>Ce que nous ne collectons pas</h3>
+  <p>Ni ta position géographique, ni ton carnet d’adresses, ni ton numéro de téléphone, ni d’identifiant publicitaire. L’application ne contient aucun traceur publicitaire.</p>
+
+  <h2 id="usage">3. Comment nous utilisons tes données</h2>
+  <div class="tscroll"><table>
+    <thead><tr><th>Finalité</th><th>Données concernées</th><th>Fondement</th></tr></thead>
+    <tbody>
+      <tr><td>Créer et gérer ton compte, te connecter</td><td>Compte, mot de passe haché</td><td>Exécution du service</td></tr>
+      <tr><td>Acheminer et afficher tes messages, stories et appels</td><td>Contenu, états, présence</td><td>Exécution du service</td></tr>
+      <tr><td>Publier, afficher et modérer les posts</td><td>Texte, légende, médias, métadonnées, J’aime, commentaires et signalements</td><td>Exécution du service, sécurité</td></tr>
+      <tr><td>Récupérer ton mot de passe</td><td>E-mail, codes à usage unique</td><td>Exécution du service, consentement</td></tr>
+      <tr><td>Envoyer des notifications de messages et d’appels</td><td>Jeton d’appareil, aperçu du message</td><td>Exécution du service, consentement</td></tr>
+      <tr><td>Sécuriser le service, limiter les abus, traiter les signalements</td><td>IP, journaux, signalements</td><td>Intérêt légitime</td></tr>
+      <tr><td>Améliorer la stabilité de l’application</td><td>Journaux d’erreurs techniques</td><td>Intérêt légitime</td></tr>
+    </tbody>
+  </table></div>
+  <p>Les administrateurs peuvent supprimer des contenus ou désactiver un compte en cas de violation des règles. Une désactivation administrative peut être annulée pendant 30 jours ; passé ce délai, les données de compte et contenus concernés sont supprimés ou anonymisés lorsque leur suppression technique immédiate n’est pas possible. Les actions administratives sont consignées.</p>
+  <p>L’équipe peut consulter les stories pour la modération. Le compte officiel « Mboa Messenger » peut envoyer des messages directs et des annonces ; tu peux mettre ses notifications en sourdine, mais les messages restent disponibles dans ta discussion. Les administrateurs n’ont pas accès au contenu des discussions privées entre utilisateurs ni aux messages de groupe, sauf contenu que tu joins à un signalement ou obligation légale.</p>
+
+  <h2 id="partage">4. Qui reçoit tes données</h2>
+  <p>Nous ne vendons ni ne louons tes données. Nous faisons appel à des prestataires techniques qui les traitent pour notre compte :</p>
+  <ul>
+    <li><strong>Serveur dedié</strong> : hébergement de l’application, base de données, stockage des fichiers et diffusion en temps réel.</li>
+    <li><strong>Resend</strong> : envoi des e-mails de vérification et de réinitialisation du mot de passe.</li>
+    <li><strong>Cloudflare</strong> : hébergement de l’API et de la base D1 ; stockage des médias de stories et de posts dans R2.</li>
+    <li><strong>(Firebase Cloud Messaging) et Apple (APNs)</strong> : acheminement des notifications sur ton appareil.</li>
+  </ul>
+  <p>Ces prestataires peuvent traiter des données hors de ton pays. Nous choisissons des fournisseurs qui appliquent des garanties de sécurité adaptées. Nous pouvons aussi communiquer des données si une autorité compétente l’exige légalement.</p>
+  <p>Les autres utilisateurs voient ton nom d’utilisateur, ton nom affiché, ta photo, ton statut, ta présence en ligne et tes stories selon tes réglages. Les posts sont visibles par les utilisateurs connectés, sauf blocage dans l’un ou l’autre sens ; le compte officiel est visible par tous. Ils ne voient jamais ton e-mail.</p>
+
+  <h2 id="securite">5. Chiffrement et sécurité</h2>
+  <ul>
+    <li>Les échanges entre l’application et nos serveurs sont chiffrés (HTTPS et WSS).</li>
+    <li>Les mots de passe sont hachés ; les codes à usage unique sont hachés, valables 10 minutes et limités en nombre d’essais.</li>
+    <li>Les médias des discussions utilisent des accès temporaires réservés à leurs membres. Les médias Post sont servis par des URLs directement utilisables ; une URL copiée peut rester accessible jusqu’à la suppression du média. Une copie enregistrée par un tiers ou déjà mise en cache peut subsister.</li>
+    <li>Les images lourdes des posts sont optimisées sur l’appareil au moment de l’envoi. Les vidéos ne sont pas réencodées par le service.</li>
+    <li><strong>Les messages ne sont pas encore chiffrés de bout en bout.</strong> Ils sont stockés sur l’infrastructure de nos prestataires. Nous prévoyons d’ajouter ce chiffrement et nous t’informerons lors de son arrivée.</li>
+  </ul>
+  <p>Aucun système n’est infaillible. En cas de violation de données présentant un risque pour toi, nous t’informerons et préviendrons les autorités compétentes dans les délais prévus par la loi.</p>
+
+  <h2 id="duree">6. Durée de conservation</h2>
+  <ul>
+    <li><strong>Compte et profil</strong> : tant que ton compte existe. Après une désactivation administrative, une période de restauration de 30 jours s’applique avant la suppression ou l’anonymisation des données concernées.</li>
+    <li><strong>Messages et fichiers</strong> : conservés tant que la conversation existe ; un message supprimé « pour tous » est effacé de nos serveurs, y compris ses fichiers.</li>
+    <li><strong>Stories</strong> : supprimées automatiquement après 24 heures.</li>
+    <li><strong>Posts</strong> : le texte, les médias et leurs métadonnées sont conservés jusqu’à la suppression du post. Les commentaires, J’aime et autres lignes dépendantes sont supprimés avec le post ; les objets médias sont placés dans la file de nettoyage R2. Les signalements sont conservés le temps nécessaire à leur traitement.</li>
+    <li><strong>Codes de vérification et de réinitialisation</strong> : supprimés après expiration ou utilisation.</li>
+    <li><strong>Journaux techniques</strong> : conservés 30 jours au maximum.</li>
+    <li><strong>Signalements</strong> : conservés le temps nécessaire à leur traitement et à la protection des utilisateurs.</li>
+  </ul>
+  <p>« Supprimer pour moi » retire le message de tes appareils seulement : l’autre personne le conserve.</p>
+
+  <h2 id="droits">7. Tes droits</h2>
+  <p>Conformément à la législation applicable en matière de protection des données personnelles, tu peux demander à tout moment :</p>
+  <ul>
+    <li>l’accès à tes données et une copie ;</li>
+    <li>la rectification des informations inexactes (tu peux aussi modifier ton profil dans l’application) ;</li>
+    <li>la suppression de ton compte et de tes données ;</li>
+    <li>la limitation ou l’opposition à certains traitements ;</li>
+    <li>le retrait de ton consentement, sans effet sur ce qui a eu lieu avant.</li>
+  </ul>
+  <p>Écris-nous à <span class="todo">alexandrembongo@icloud.com</span>. Nous répondons dans un délai raisonnable, et au plus tard sous 30 jours. Tu peux aussi saisir l’autorité de protection des données de ton pays.</p>
+
+  <h2 id="choix">8. Tes choix dans l’application</h2>
+  <ul>
+    <li><strong>Bloquer</strong> un utilisateur : il ne peut plus t’écrire ni t’appeler.</li>
+    <li><strong>Signaler</strong> un utilisateur ou un contenu abusif.</li>
+    <li><strong>Supprimer</strong> des messages pour toi ou pour tous, archiver, épingler ou mettre en sourdine une discussion.</li>
+    <li><strong>Notifications</strong> : activables et désactivables dans les réglages de l’application et de ton téléphone, avec ou sans aperçu du message.</li>
+    <li><strong>Stories</strong> : choix des personnes qui peuvent les voir. Les stories peuvent être consultées par l’équipe pour la modération ; celles du compte officiel sont visibles par tous pendant leur durée normale.</li>
+    <li><strong>Compte officiel</strong> : tu peux mettre ses notifications en sourdine dans la discussion ; cela ne bloque pas la livraison de ses messages.</li>
+    <li><strong>Posts</strong> : tu peux publier du texte, des photos ou des vidéos, aimer et commenter. Tu peux supprimer tes posts et tes commentaires, ou signaler un contenu. Le compte officiel peut supprimer tout post ou commentaire. Les vidéos sont limitées à 100 Mio et 3 minutes ; les photos à 16 Mio après traitement.</li>
+    <li><strong>Langue</strong> : modifiable dans Paramètres.</li>
+  </ul>
+
+  <h3 id="posts">Publications Post</h3>
+  <p>Un post peut contenir un texte (5 000 caractères maximum), une légende (300 caractères maximum), une photo ou une vidéo. Les photos de plus de 500 Kio ou de plus de 1 600 pixels sont optimisées sur ton appareil avant l’envoi ; leur taille après traitement ne peut dépasser 16 Mio. Une vidéo peut durer jusqu’à 180 secondes et peser jusqu’à 100 Mio ; elle n’est pas réencodée par le service.</p>
+  <p>Les posts sont proposés aux utilisateurs connectés, sauf si un blocage existe entre l’auteur et le lecteur dans l’un ou l’autre sens. Les publications du compte officiel « Mboa Messenger » restent visibles par tous. Les URLs des médias Post peuvent être ouvertes sans connexion : toute personne qui obtient ou reçoit une URL peut consulter le fichier jusqu’à sa suppression. Ne partage pas une URL de média si tu ne souhaites pas que d’autres puissent accéder au fichier. Les copies téléchargées par d’autres personnes et les médias déjà mis en cache peuvent subsister.</p>
+  <p>Tu peux supprimer tes posts et tes commentaires ; le compte officiel peut supprimer tout post ou commentaire. La suppression retire les lignes dépendantes et place le fichier ainsi que sa miniature dans la file de nettoyage R2. Les copies téléchargées par d’autres personnes et les médias déjà mis en cache peuvent rester disponibles hors de notre contrôle.</p>
+
+  <h2 id="enfants">9. Mineurs</h2>
+  <p>L’application est destinée aux personnes de <span class="todo">16</span> ans et plus, ou à l’âge requis par la loi de leur pays pour consentir seules au traitement de leurs données. Si tu penses qu’un mineur a créé un compte sans autorisation, contacte-nous : nous examinerons la situation.</p>
+
+  <h2 id="web">10. Version Web</h2>
+  <p>La version Web utilise le stockage local de ton navigateur (session, langue, cache de discussions) uniquement pour faire fonctionner l’application. Elle n’utilise aucun cookie publicitaire ni outil de suivi. Tu peux effacer ces données depuis ton navigateur ou en te déconnectant.</p>
+
+  <h2 id="modifs">11. Modifications de cette politique</h2>
+  <p>Nous pouvons mettre à jour cette politique. La date et le numéro de version figurent en haut de la page. Si le changement est important, l’application te demandera de l’accepter à nouveau avant de continuer.</p>
+
+  <h2 id="contact">12. Contact</h2>
+  <p>Pour toute question sur tes données : <span class="todo">alexandrembongo@icloud.com</span>, <span class="todo">Douala</span>.</p>
+</main>
+</div>
+
+<footer>
+  <div class="wrap">mboa Messenger · Politique de confidentialité · Version 1.2 du 25 novembre 2026</div>
+</footer>
+</body>
+</html>

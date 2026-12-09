@@ -1,0 +1,10 @@
+{
+  "newMessage": "New message",
+  "contact": "Contact",
+  "channels": {
+    "messages": "Messages",
+    "silent": "Messages without sound or vibration",
+    "vibration": "Messages with vibration",
+    "sound": "Messages with sound"
+  }
+}

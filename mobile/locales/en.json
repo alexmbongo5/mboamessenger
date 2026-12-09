@@ -1,0 +1,12 @@
+{
+  "ios": {
+    "CFBundleDisplayName": "Mboa Messenger",
+    "NSCameraUsageDescription": "Allow mboa to take photos and record videos to share.",
+    "NSPhotoLibraryUsageDescription": "Allow mboa to select photos and videos for your chats and stories.",
+    "NSPhotoLibraryAddUsageDescription": "Allow mboa to save media to your device.",
+    "NSMicrophoneUsageDescription": "Allow mboa to use the microphone to record voice messages."
+  },
+  "android": {
+    "app_name": "Mboa Messenger"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "title": "Welcome to Mboa",
+  "tagline": "Stay close to the people who matter.",
+  "appLogo": "Mboa Messenger logo",
+  "consent": "By continuing, you agree to our <terms>Terms of Use</terms> and <privacy>Privacy Policy</privacy>.",
+  "continue": "Accept and continue",
+  "saveError": "We couldn't save your acceptance. Please try again.",
+  "readError": "We couldn't check your saved acceptance.",
+  "linkError": "We couldn't open this page. Please try again."
+}

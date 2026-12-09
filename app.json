@@ -1,0 +1,10 @@
+{
+  "plugins": [
+    "expo-image"
+  ],
+  "extra": {
+    "eas": {
+      "projectId": "25816365-0695-4582-b85c-b0acc697ff89"
+    }
+  }
+}

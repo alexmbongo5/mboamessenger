@@ -1,0 +1,10 @@
+{
+  "title": "Bienvenue au Mboa",
+  "tagline": "Reste proche de celles et ceux qui comptent.",
+  "appLogo": "Logo mboa Messenger",
+  "consent": "En continuant, vous acceptez nos <terms>Conditions d'utilisation</terms> et notre <privacy>Politique de confidentialité</privacy>.",
+  "continue": "Accepter et continuer",
+  "saveError": "Impossible d’enregistrer votre acceptation. Réessayez.",
+  "readError": "Impossible de vérifier l’acceptation enregistrée.",
+  "linkError": "Impossible d’ouvrir cette page. Réessayez."
+}

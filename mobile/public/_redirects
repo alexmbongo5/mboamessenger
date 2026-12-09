@@ -1,0 +1,4 @@
+/confidentialite /politique 200
+/assets/node_modules/* /assets/_node_modules/:splat 200
+/u/* /404.html 404
+/* /index.html 200

@@ -1,0 +1,58 @@
+name = "mboa-messenger-api"
+main = "src/index.ts"
+compatibility_date = "2026-10-06"
+workers_dev = true
+preview_urls = false
+version_metadata = { binding = "CF_VERSION_METADATA" }
+
+[vars]
+MESSAGE_DELETE_WINDOW_MS = "7200000"
+APP_ENV = "production"
+EMAIL_FROM = "mboa <no-reply@mboamessenger.com>"
+CORS_ORIGINS = "https://mboa-messenger.pages.dev,https://mboamessenger.com"
+WEB_SESSION_ORIGIN = "https://mboamessenger.com"
+WEB_API_ORIGIN = "https://api.mboamessenger.com"
+ANDROID_SHA256_CERT_FINGERPRINT = "B8:28:32:0C:B0:27:1C:89:5B:1C:99:ED:B9:18:E4:21:CA:89:BF:51:FB:E3:4F:14:45:09:C9:BE:B0:A5:09:57"
+ANDROID_DOWNLOAD_URL = "https://mboamessenger.com/download/android"
+IOS_APP_STORE_URL = ""
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mboa-messenger-db"
+database_id = "450093c6-3568-4045-a46f-6936f8baaf1e"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "STATUS_MEDIA"
+bucket_name = "mboa-status-media"
+
+[[durable_objects.bindings]]
+name = "CONVERSATIONS"
+class_name = "ConversationHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ConversationHub"]
+
+[triggers]
+crons = ["0 * * * *"]
+
+[[routes]]
+pattern = "api.mboamessenger.com"
+custom_domain = true
+
+[[routes]]
+pattern = "mboamessenger.com/u/*"
+zone_name = "mboamessenger.com"
+
+[[routes]]
+pattern = "mboamessenger.com/.well-known/assetlinks.json"
+zone_name = "mboamessenger.com"
+
+[[routes]]
+pattern = "mboamessenger.com/download/android"
+zone_name = "mboamessenger.com"
+
+[[routes]]
+pattern = "mboamessenger.com/download/android/file"
+zone_name = "mboamessenger.com"

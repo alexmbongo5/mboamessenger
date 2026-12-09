@@ -1,0 +1,158 @@
+{
+  "title": "Paramètres",
+  "language": {
+    "title": "Langue",
+    "description": "Choisis la langue utilisée dans mboa.",
+    "device": "Langue de l’appareil"
+  },
+  "sections": {
+    "account": "Compte",
+    "chats": "Discussions",
+    "notifications": "Notifications",
+    "appearance": "Apparence",
+    "privacy": "Confidentialité",
+    "help": "Aide",
+    "about": "À propos",
+    "storage": "Stockage et synchronisation",
+    "session": "Session"
+  },
+  "account": {
+    "administration": "Administration",
+    "profile": "Mon profil",
+    "profileDescription": "Photo, nom affiché et à propos",
+    "emailRecovery": "E-mail de récupération",
+    "emailRecoveryVerified": "Adresse de récupération vérifiée",
+    "emailRecoveryMissing": "Ajoute ton e-mail pour récupérer ton mot de passe",
+    "changePassword": "Changer le mot de passe"
+  },
+  "chats": {
+    "archived": {
+      "title": "Garder les discussions archivées",
+      "loading": "Chargement de la préférence…",
+      "needsInternet": "Connexion requise pour modifier cette préférence",
+      "description": "Les nouveaux messages ne les désarchivent pas"
+    },
+    "readReceipts": {
+      "title": "Envoyer les confirmations de lecture",
+      "description": "Contrôle les accusés envoyés depuis cet appareil"
+    }
+  },
+  "notifications": {
+    "enabled": "Notifications",
+    "enabledDescription": "Messages reçus sur cet appareil",
+    "preview": "Aperçu du message",
+    "previewDescription": "Afficher le contenu dans les notifications",
+    "sound": "Son",
+    "soundDescription": "Jouer un son à la réception",
+    "vibration": "Vibration",
+    "vibrationDescription": "Vibrer à la réception d’un message",
+    "blockedTitle": "Notifications bloquées",
+    "blockedMessage": "Autorise les notifications de mboa dans les réglages de ton appareil."
+  },
+  "appearance": {
+    "theme": "Thème",
+    "themeOption": "Thème {{theme}}",
+    "themes": {
+      "light": "Clair",
+      "dark": "Sombre",
+      "system": "Automatique"
+    },
+    "preview": "Aperçu du thème actif",
+    "previewDescription": "Un aperçu de ton apparence",
+    "textSize": "Taille du texte",
+    "textSizeOption": "Taille du texte : {{size}}",
+    "textSizes": {
+      "small": "Petit",
+      "medium": "Normal",
+      "large": "Grand"
+    }
+  },
+  "privacy": {
+    "onlineStatus": "Afficher ma présence en ligne",
+    "localPreference": "Préférence enregistrée sur cet appareil",
+    "blockedContacts": "Contacts bloqués",
+    "blockedContactsDescription": "Gérer les personnes que tu as bloquées"
+  },
+  "help": {
+    "contact": "Contacter l’assistance",
+    "contactDescription": "Nous écrire par e-mail"
+  },
+  "about": {
+    "version": "Version {{version}}"
+  },
+  "sync": {
+    "last": "Dernière synchronisation : {{date}}",
+    "never": "Aucune synchronisation effectuée",
+    "description": "Discussions et messages conservés sur cet appareil",
+    "inProgress": "Synchronisation en cours…",
+    "now": "Synchroniser maintenant",
+    "onlineRequired": "Disponible lorsque tu es connecté à Internet",
+    "getLatest": "Récupérer les derniers messages"
+  },
+  "cache": {
+    "title": "Cache des médias de stories",
+    "usage": "{{used}} Mo utilisés sur {{limit}} Mo · les messages ne sont pas concernés",
+    "limitAccessibility": "Limite du cache des stories : {{limit}} mégaoctets",
+    "megabytes": "{{count}} Mo",
+    "clear": "Libérer l’espace",
+    "cleared": "Le cache des médias de stories a été libéré.",
+    "autoDownload": "Précharger les stories en Wi-Fi",
+    "autoDownloadDescription": "Médias non vus, sans téléchargement sur réseau mobile"
+  },
+  "actions": {
+    "later": "Plus tard",
+    "openSettings": "Ouvrir les réglages",
+    "cancel": "Annuler",
+    "logout": "Se déconnecter"
+  },
+  "feedback": {
+    "preferenceSaved": "Préférence enregistrée."
+  },
+  "password": {
+    "current": "Mot de passe actuel",
+    "new": "Nouveau mot de passe",
+    "confirmNew": "Confirmer le nouveau mot de passe",
+    "strengthAccessibility": "Force du mot de passe : {{strength}} sur 5",
+    "strengthHint": "{{strength}} · 8 caractères minimum",
+    "strengthLevels": {
+      "weak": "Faible",
+      "medium": "Moyen",
+      "strong": "Robuste"
+    },
+    "save": "Enregistrer le nouveau mot de passe",
+    "changed": "Mot de passe modifié",
+    "errors": {
+      "mismatch": "Les deux nouveaux mots de passe ne correspondent pas.",
+      "weak": "Choisis un mot de passe plus robuste."
+    }
+  },
+  "logout": {
+    "title": "Se déconnecter ?",
+    "description": "Tu pourras te reconnecter à tout moment."
+  },
+  "delete": {
+    "title": "Supprimer mon compte",
+    "subtitle": "Effacer définitivement tes données",
+    "description": "Cette action est irréversible. Ton profil, tes messages envoyés et tes statuts seront supprimés. Saisis ton mot de passe et écris SUPPRIMER pour continuer.",
+    "confirmLabel": "Écris SUPPRIMER",
+    "confirmWord": "SUPPRIMER",
+    "confirmAction": "Supprimer définitivement",
+    "errors": {
+      "confirmWord": "Écris SUPPRIMER pour confirmer la suppression du compte.",
+      "localDataClear": "Compte supprimé. Impossible d’effacer toutes les données de cet appareil."
+    }
+  },
+  "errors": {
+    "archivedPreferenceSync": "Impossible de synchroniser les préférences des discussions.",
+    "storageRead": "Impossible de lire les réglages de stockage.",
+    "cacheLimit": "Impossible de modifier la limite du cache.",
+    "cacheClear": "Impossible de libérer le cache des stories.",
+    "autoDownloadSave": "Impossible d’enregistrer le réglage de téléchargement.",
+    "preferenceSave": "Impossible d’enregistrer cette préférence.",
+    "notificationsSave": "Impossible de mettre à jour les notifications.",
+    "passwordChange": "Impossible de modifier le mot de passe.",
+    "accountDelete": "Impossible de supprimer le compte.",
+    "logoutLocalData": "Impossible d’effacer les données de cet appareil. Réessaie avant de te déconnecter.",
+    "openMail": "Impossible d’ouvrir l’application de messagerie."
+  }
+}

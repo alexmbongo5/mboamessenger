@@ -1,0 +1,94 @@
+{
+  "title": "Profil",
+  "myProfile": "Mon profil",
+  "about": {
+    "label": "À propos",
+    "edit": "Modifier le statut à propos",
+    "finishEditing": "Terminer la modification du statut",
+    "empty": "Ajoute quelques mots sur toi."
+  },
+  "avatar": {
+    "label": "Photo de profil",
+    "edit": "Modifier la photo de profil",
+    "chooseSource": "Choisis une source.",
+    "camera": "Caméra",
+    "gallery": "Galerie",
+    "cropHint": "Photo de profil · recadrage carré"
+  },
+  "displayName": {
+    "label": "Nom affiché",
+    "edit": "Modifier le nom affiché",
+    "finishEditing": "Terminer la modification du nom"
+  },
+  "emailRecovery": {
+    "title": "E-mail de récupération",
+    "missing": "Ajoute ton e-mail pour pouvoir récupérer ton mot de passe.",
+    "unverified": "Vérifie ton adresse pour pouvoir récupérer ton mot de passe.",
+    "verified": "Vérifié",
+    "notVerified": "Non vérifié",
+    "add": "Ajouter un e-mail",
+    "edit": "Modifier l’e-mail",
+    "emailLabel": "Adresse e-mail",
+    "emailHelp": "Utilisée uniquement pour récupérer ton mot de passe.",
+    "currentPassword": "Mot de passe actuel",
+    "sendCode": "Envoyer le code",
+    "verifyCode": "Vérifier le code",
+    "codeLabel": "Code à 6 chiffres",
+    "codeDescription": "Saisis le code envoyé à {{email}}. Il est valable 10 minutes.",
+    "resend": "Renvoyer le code",
+    "resendIn": "Renvoyer dans {{seconds}} s",
+    "cancel": "Annuler",
+    "sent": "Un code a été envoyé à {{email}}.",
+    "changed": "Adresse e-mail vérifiée et mise à jour.",
+    "invalidCode": "Ce code est incorrect ou expiré.",
+    "emailInvalid": "Saisis une adresse e-mail valide.",
+    "failed": "Impossible de mettre à jour l’adresse e-mail.",
+    "codeFailed": "Impossible de vérifier le code."
+  },
+  "actions": {
+    "openSettings": "Ouvrir les paramètres",
+    "cancel": "Annuler",
+    "save": "Enregistrer"
+  },
+  "share": {
+    "shareAccount": "Partager mon compte",
+    "scanTitle": "Scanner un QR Mboa",
+    "scanQr": "Scanner un QR code Mboa",
+    "shareLink": "Partager le lien",
+    "copyLink": "Copier le lien",
+    "linkCopied": "Lien copié.",
+    "qrCard": "Carte QR Mboa",
+    "shareQrCard": "Partager l’image",
+    "saveQrCard": "Enregistrer l’image",
+    "imageAction": "Enregistrer / partager l’image du QR code",
+    "imageActionPrompt": "Choisis ce que tu veux faire avec la carte de partage.",
+    "imageSaved": "Carte enregistrée dans l’album Mboa.",
+    "galleryPermission": "Autorise l’accès aux photos pour enregistrer la carte.",
+    "imageSharingUnavailable": "Le partage d’image n’est pas disponible sur cet appareil.",
+    "imageFailed": "Impossible de créer ou partager l’image du QR code.",
+    "actionFailed": "Cette action n’a pas pu être effectuée.",
+    "profilePhoto": "Photo de profil",
+    "photoUnavailable": "La photo de profil n’a pas pu être chargée.",
+    "scanHint": "Scanne ce code pour discuter sur Mboa.",
+    "invalidLink": "Ce lien de compte Mboa est invalide.",
+    "invalidQr": "Ce QR code ne contient pas un lien de compte Mboa valide.",
+    "unavailable": "Ce compte est introuvable ou indisponible pour le moment.",
+    "createFailed": "Impossible d’ouvrir la discussion. Réessaie.",
+    "connectionRequired": "Connecte-toi à Internet pour envoyer le premier message.",
+    "opening": "Ouverture du compte partagé",
+    "backToProfile": "Retour au profil",
+    "cameraPermission": "Autorise l’appareil photo pour scanner un QR code Mboa.",
+    "cameraLoading": "Préparation de la caméra…",
+    "allowCamera": "Autoriser la caméra",
+    "scanAgain": "Scanner à nouveau"
+  },
+  "feedback": {
+    "saved": "Profil enregistré",
+    "avatarUpdated": "Photo de profil mise à jour"
+  },
+  "errors": {
+    "load": "Impossible de charger ton profil.",
+    "save": "Impossible d’enregistrer le profil.",
+    "avatarUpdate": "Impossible de modifier ta photo de profil."
+  }
+}

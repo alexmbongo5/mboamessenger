@@ -1,0 +1,158 @@
+{
+  "title": "Settings",
+  "language": {
+    "title": "Language",
+    "description": "Choose the language used in mboa.",
+    "device": "Device language"
+  },
+  "sections": {
+    "account": "Account",
+    "chats": "Chats",
+    "notifications": "Notifications",
+    "appearance": "Appearance",
+    "privacy": "Privacy",
+    "help": "Help",
+    "about": "About",
+    "storage": "Storage and sync",
+    "session": "Session"
+  },
+  "account": {
+    "administration": "Administration",
+    "profile": "My profile",
+    "profileDescription": "Photo, display name and about",
+    "emailRecovery": "Recovery email",
+    "emailRecoveryVerified": "Recovery address verified",
+    "emailRecoveryMissing": "Add your email to recover your password",
+    "changePassword": "Change password"
+  },
+  "chats": {
+    "archived": {
+      "title": "Keep chats archived",
+      "loading": "Loading preference…",
+      "needsInternet": "Internet connection required to change this preference",
+      "description": "New messages will not unarchive them"
+    },
+    "readReceipts": {
+      "title": "Send read receipts",
+      "description": "Control receipts sent from this device"
+    }
+  },
+  "notifications": {
+    "enabled": "Notifications",
+    "enabledDescription": "Messages received on this device",
+    "preview": "Message preview",
+    "previewDescription": "Show content in notifications",
+    "sound": "Sound",
+    "soundDescription": "Play a sound when a message arrives",
+    "vibration": "Vibration",
+    "vibrationDescription": "Vibrate when a message arrives",
+    "blockedTitle": "Notifications are blocked",
+    "blockedMessage": "Allow mboa notifications in your device settings."
+  },
+  "appearance": {
+    "theme": "Theme",
+    "themeOption": "{{theme}} theme",
+    "themes": {
+      "light": "Light",
+      "dark": "Dark",
+      "system": "System"
+    },
+    "preview": "Active theme preview",
+    "previewDescription": "A preview of your appearance",
+    "textSize": "Text size",
+    "textSizeOption": "Text size: {{size}}",
+    "textSizes": {
+      "small": "Small",
+      "medium": "Normal",
+      "large": "Large"
+    }
+  },
+  "privacy": {
+    "onlineStatus": "Show my online status",
+    "localPreference": "Preference saved on this device",
+    "blockedContacts": "Blocked contacts",
+    "blockedContactsDescription": "Manage people you have blocked"
+  },
+  "help": {
+    "contact": "Contact support",
+    "contactDescription": "Write to us by email"
+  },
+  "about": {
+    "version": "Version {{version}}"
+  },
+  "sync": {
+    "last": "Last synced: {{date}}",
+    "never": "No sync yet",
+    "description": "Chats and messages stored on this device",
+    "inProgress": "Syncing…",
+    "now": "Sync now",
+    "onlineRequired": "Available when you are connected to the internet",
+    "getLatest": "Get the latest messages"
+  },
+  "cache": {
+    "title": "Story media cache",
+    "usage": "{{used}} MB used of {{limit}} MB · messages are not affected",
+    "limitAccessibility": "Story cache limit: {{limit}} megabytes",
+    "megabytes": "{{count}} MB",
+    "clear": "Free up space",
+    "cleared": "Story media cache cleared.",
+    "autoDownload": "Preload stories on Wi-Fi",
+    "autoDownloadDescription": "Unseen media, without downloading over mobile data"
+  },
+  "actions": {
+    "later": "Later",
+    "openSettings": "Open settings",
+    "cancel": "Cancel",
+    "logout": "Log out"
+  },
+  "feedback": {
+    "preferenceSaved": "Preference saved."
+  },
+  "password": {
+    "current": "Current password",
+    "new": "New password",
+    "confirmNew": "Confirm new password",
+    "strengthAccessibility": "Password strength: {{strength}} out of 5",
+    "strengthHint": "{{strength}} · at least 8 characters",
+    "strengthLevels": {
+      "weak": "Weak",
+      "medium": "Fair",
+      "strong": "Strong"
+    },
+    "save": "Save new password",
+    "changed": "Password changed",
+    "errors": {
+      "mismatch": "The two new passwords do not match.",
+      "weak": "Choose a stronger password."
+    }
+  },
+  "logout": {
+    "title": "Log out?",
+    "description": "You can log back in at any time."
+  },
+  "delete": {
+    "title": "Delete my account",
+    "subtitle": "Permanently erase your data",
+    "description": "This action cannot be undone. Your profile, sent messages and stories will be deleted. Enter your password and type DELETE to continue.",
+    "confirmLabel": "Type DELETE",
+    "confirmWord": "DELETE",
+    "confirmAction": "Delete permanently",
+    "errors": {
+      "confirmWord": "Type DELETE to confirm account deletion.",
+      "localDataClear": "Account deleted. Could not erase all data from this device."
+    }
+  },
+  "errors": {
+    "archivedPreferenceSync": "Could not sync chat preferences.",
+    "storageRead": "Could not read storage settings.",
+    "cacheLimit": "Could not change the cache limit.",
+    "cacheClear": "Could not clear the story cache.",
+    "autoDownloadSave": "Could not save the download setting.",
+    "preferenceSave": "Could not save this preference.",
+    "notificationsSave": "Could not update notifications.",
+    "passwordChange": "Could not change the password.",
+    "accountDelete": "Could not delete the account.",
+    "logoutLocalData": "Could not erase this device's data. Try again before logging out.",
+    "openMail": "Could not open the email app."
+  }
+}

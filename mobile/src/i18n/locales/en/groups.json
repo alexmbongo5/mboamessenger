@@ -1,0 +1,6 @@
+{
+  "system": {
+    "avatarChanged": "{{actor}} changed the group photo",
+    "avatarRemoved": "{{actor}} removed the group photo"
+  }
+}

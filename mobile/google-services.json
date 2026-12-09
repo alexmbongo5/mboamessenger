@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "278323681533",
+    "project_id": "mboa-messenger-3a4c2",
+    "storage_bucket": "mboa-messenger-3a4c2.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:278323681533:android:82c280d9d33f32defbc694",
+        "android_client_info": {
+          "package_name": "com.mboa.messenger"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA7nIWnVbDjeaRrXL9RecuWeGmXaTERugU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:278323681533:android:9db23c2ccace04e2fbc694",
+        "android_client_info": {
+          "package_name": "com.mboamessenger.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA7nIWnVbDjeaRrXL9RecuWeGmXaTERugU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

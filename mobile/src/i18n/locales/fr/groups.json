@@ -1,0 +1,6 @@
+{
+  "system": {
+    "avatarChanged": "{{actor}} a changé l’icône du groupe",
+    "avatarRemoved": "{{actor}} a supprimé l’icône du groupe"
+  }
+}

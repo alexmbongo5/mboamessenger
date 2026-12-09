@@ -1,0 +1,26 @@
+{
+  "name": "@mboa/backend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:migrate:local": "wrangler d1 migrations apply mboa-messenger-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply mboa-messenger-db --remote",
+    "create:official": "node scripts/create-official-account.mjs",
+    "secret:jwt": "wrangler secret put JWT_SECRET"
+  },
+  "dependencies": {
+    "hono": "4.13.13",
+    "jose": "6.2.12",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261006.1",
+    "typescript": "7.0.2",
+    "vitest": "3.2.4",
+    "wrangler": "4.148.0"
+  }
+}

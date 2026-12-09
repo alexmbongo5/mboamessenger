@@ -1,0 +1,36 @@
+{
+  "title": "Administration",
+  "badges": "Verification badges",
+  "searchUsers": "Search for a user",
+  "searchHint": "Username or display name",
+  "grantBadge": "Grant badge",
+  "removeBadge": "Remove badge",
+  "message": "Message",
+  "deleteUser": "Deactivate account",
+  "deleteReason": "Reason required",
+  "confirmUsername": "Type the username to confirm",
+  "submitDelete": "Deactivate for 30 days",
+  "stories": "All stories",
+  "loadStories": "Load all stories",
+  "deleteStory": "Delete story",
+  "groups": "Groups",
+  "searchGroups": "Search for a group",
+  "deleteGroup": "Delete group",
+  "confirmGroupTitle": "Type the group name to confirm",
+  "announcement": "Message everyone",
+  "announcementPlaceholder": "Announcement text",
+  "announcementPreview": "Preview",
+  "announcementCount": "{{count}} recipients will receive this message.",
+  "announcementConfirm": "I confirm sending this to everyone.",
+  "sendAnnouncement": "Send announcement",
+  "confirmAction": "Confirm this action?",
+  "errors": {
+    "search": "Could not search users.",
+    "stories": "Could not load all stories.",
+    "action": "The action could not be completed."
+  },
+  "success": {
+    "updated": "Badge updated.",
+    "deleted": "Item deleted."
+  }
+}

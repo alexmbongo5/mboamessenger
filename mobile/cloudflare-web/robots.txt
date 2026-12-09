@@ -1,0 +1,12 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /blocked-contacts
+Disallow: /conversation/
+Disallow: /new-chat
+Disallow: /new-group
+Disallow: /profile
+Disallow: /settings
+Disallow: /statuses
+
+Sitemap: https://mboamessenger.com/sitemap.xml

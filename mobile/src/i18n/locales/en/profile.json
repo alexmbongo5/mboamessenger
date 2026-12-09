@@ -1,0 +1,94 @@
+{
+  "title": "Profile",
+  "myProfile": "My profile",
+  "about": {
+    "label": "About",
+    "edit": "Edit about status",
+    "finishEditing": "Finish editing status",
+    "empty": "Add a few words about yourself."
+  },
+  "avatar": {
+    "label": "Profile photo",
+    "edit": "Edit profile photo",
+    "chooseSource": "Choose a source.",
+    "camera": "Camera",
+    "gallery": "Gallery",
+    "cropHint": "Profile photo · square crop"
+  },
+  "displayName": {
+    "label": "Display name",
+    "edit": "Edit display name",
+    "finishEditing": "Finish editing name"
+  },
+  "emailRecovery": {
+    "title": "Recovery email",
+    "missing": "Add your email to recover your password.",
+    "unverified": "Verify your address to recover your password.",
+    "verified": "Verified",
+    "notVerified": "Not verified",
+    "add": "Add email",
+    "edit": "Change email",
+    "emailLabel": "Email address",
+    "emailHelp": "Used only to recover your password.",
+    "currentPassword": "Current password",
+    "sendCode": "Send code",
+    "verifyCode": "Verify code",
+    "codeLabel": "6-digit code",
+    "codeDescription": "Enter the code sent to {{email}}. It is valid for 10 minutes.",
+    "resend": "Resend code",
+    "resendIn": "Resend in {{seconds}} sec",
+    "cancel": "Cancel",
+    "sent": "A code was sent to {{email}}.",
+    "changed": "Email address verified and updated.",
+    "invalidCode": "This code is incorrect or expired.",
+    "emailInvalid": "Enter a valid email address.",
+    "failed": "Could not update the email address.",
+    "codeFailed": "Could not verify the code."
+  },
+  "actions": {
+    "openSettings": "Open settings",
+    "cancel": "Cancel",
+    "save": "Save"
+  },
+  "share": {
+    "shareAccount": "Share my account",
+    "scanTitle": "Scan a Mboa QR code",
+    "scanQr": "Scan a Mboa QR code",
+    "shareLink": "Share link",
+    "copyLink": "Copy link",
+    "linkCopied": "Link copied.",
+    "qrCard": "Mboa QR card",
+    "shareQrCard": "Share image",
+    "saveQrCard": "Save image",
+    "imageAction": "Save / share QR code image",
+    "imageActionPrompt": "Choose what to do with your share card.",
+    "imageSaved": "Card saved to the Mboa album.",
+    "galleryPermission": "Allow photo access to save the card.",
+    "imageSharingUnavailable": "Image sharing is not available on this device.",
+    "imageFailed": "Could not create or share the QR code image.",
+    "actionFailed": "This action could not be completed.",
+    "profilePhoto": "Profile photo",
+    "photoUnavailable": "Could not load the profile photo.",
+    "scanHint": "Scan this code to chat on Mboa.",
+    "invalidLink": "This Mboa account link is invalid.",
+    "invalidQr": "This QR code does not contain a valid Mboa account link.",
+    "unavailable": "This account cannot be found or is unavailable right now.",
+    "createFailed": "Could not open the conversation. Try again.",
+    "connectionRequired": "Connect to the internet to send the first message.",
+    "opening": "Opening shared account",
+    "backToProfile": "Back to profile",
+    "cameraPermission": "Allow camera access to scan a Mboa QR code.",
+    "cameraLoading": "Preparing camera…",
+    "allowCamera": "Allow camera",
+    "scanAgain": "Scan again"
+  },
+  "feedback": {
+    "saved": "Profile saved",
+    "avatarUpdated": "Profile photo updated"
+  },
+  "errors": {
+    "load": "Could not load your profile.",
+    "save": "Could not save your profile.",
+    "avatarUpdate": "Could not update your profile photo."
+  }
+}

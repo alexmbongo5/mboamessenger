@@ -1,0 +1,32 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Expo Go (tunnel)",
+			"type": "shell",
+			"command": "npm",
+			"args": [
+				"run",
+				"start",
+				"--workspace",
+				"@mboa/mobile",
+				"--",
+				"--tunnel",
+				"--go"
+			],
+			"isBackground": true,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Inspect local D1 migration state",
+			"type": "shell",
+			"command": "node",
+			"args": [
+				"backend/scripts/inspect-local-d1.mjs"
+			],
+			"isBackground": false,
+			"group": "test"
+		}
+	]
+}

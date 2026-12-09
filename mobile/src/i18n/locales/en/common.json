@@ -1,0 +1,54 @@
+{
+  "appName": "mboa",
+  "tabs": {
+    "chats": "Chats",
+    "stories": "Stories",
+    "posts": "Post",
+    "profile": "Profile"
+  },
+  "actions": {
+    "cancel": "Cancel",
+    "save": "Save",
+    "delete": "Delete",
+    "close": "Close",
+    "back": "Back",
+    "retry": "Try again",
+    "continue": "Continue",
+    "search": "Search",
+    "send": "Send",
+    "open": "Open",
+    "done": "Done",
+    "confirm": "Confirm"
+  },
+  "language": {
+    "title": "Language",
+    "device": "Device language",
+    "restartTitle": "Restart required",
+    "restartMessage": "Restart the app to apply the right-to-left layout.",
+    "restartNow": "Restart now",
+    "changed": "Language updated."
+  },
+  "time": {
+    "today": "Today",
+    "yesterday": "Yesterday",
+    "minutesAgo_one": "{{count}} min ago",
+    "minutesAgo_other": "{{count}} mins ago",
+    "hoursAgo_one": "{{count}} hr ago",
+    "hoursAgo_other": "{{count}} hrs ago"
+  },
+  "states": {
+    "loading": "Loading…",
+    "offline": "You are offline."
+  },
+  "messageStatus": {
+    "sending": "Pending",
+    "failed": "Failed",
+    "sent": "Sent",
+    "delivered": "Received",
+    "read": "Read"
+  },
+  "verified": {
+    "title": "Verified account",
+    "explanation": "Account verified by mboa Messenger"
+  }
+}

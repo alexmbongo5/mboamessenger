@@ -1,0 +1,30 @@
+{
+  "unexpected": "Une erreur est survenue. Réessaie.",
+  "unexpectedReference": "Une erreur inattendue est survenue. Réessaie dans un instant. (Référence : {{reference}})",
+  "network": "Impossible de se connecter. Vérifie ta connexion puis réessaie.",
+  "languageSave": "La langue a changé sur cet appareil, mais n’a pas pu être enregistrée dans ton compte.",
+  "api": {
+    "INVALID_JSON": "Le corps de la requête doit être un JSON valide.",
+    "INVALID_REQUEST": "Vérifie les informations saisies.",
+    "DATABASE_ERROR": "Le service est temporairement indisponible. Réessaie.",
+    "AUTH_RATE_LIMITED": "Trop de tentatives. Réessaie plus tard.",
+    "USERNAME_ALREADY_TAKEN": "Ce nom d’utilisateur est déjà utilisé.",
+    "INVALID_CREDENTIALS": "Identifiants incorrects.",
+    "UNAUTHORIZED": "Connecte-toi pour continuer.",
+    "USER_NOT_FOUND": "Ce compte est introuvable.",
+    "PASSWORD_UNCHANGED": "Choisis un mot de passe différent de l’ancien.",
+    "EMAIL_UNAVAILABLE": "Impossible d’utiliser cette adresse e-mail.",
+    "EMAIL_RATE_LIMITED": "Trop de demandes. Réessaie plus tard.",
+    "CODE_RATE_LIMITED": "Trop de tentatives. Réessaie plus tard.",
+    "CODE_RESEND_WAIT": "Attends avant de demander un autre code.",
+    "INVALID_OR_EXPIRED_CODE": "Ce code est invalide ou a expiré.",
+    "EMAIL_NOT_AVAILABLE": "Aucune adresse e-mail n’est enregistrée.",
+    "EMAIL_ALREADY_VERIFIED": "Cette adresse e-mail est déjà vérifiée.",
+    "CURRENT_PASSWORD_REQUIRED": "Saisis ton mot de passe actuel.",
+    "EMAIL_UNCHANGED": "Saisis une autre adresse e-mail.",
+    "LANGUAGE_RATE_LIMITED": "Trop de changements de langue. Réessaie plus tard.",
+    "FORBIDDEN": "Tu n’as pas l’autorisation d’effectuer cette action.",
+    "NOT_FOUND": "Cette ressource est introuvable.",
+    "INTERNAL_SERVER_ERROR": "Une erreur est survenue. Réessaie."
+  }
+}

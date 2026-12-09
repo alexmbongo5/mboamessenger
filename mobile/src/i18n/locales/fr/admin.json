@@ -1,0 +1,36 @@
+{
+  "title": "Administration",
+  "badges": "Badges",
+  "searchUsers": "Rechercher un utilisateur",
+  "searchHint": "Nom d’utilisateur ou nom affiché",
+  "grantBadge": "Attribuer le badge",
+  "removeBadge": "Retirer le badge",
+  "message": "Écrire",
+  "deleteUser": "Désactiver le compte",
+  "deleteReason": "Motif obligatoire",
+  "confirmUsername": "Saisis le nom d’utilisateur pour confirmer",
+  "submitDelete": "Désactiver pendant 30 jours",
+  "stories": "Toutes les stories",
+  "loadStories": "Charger toutes les stories",
+  "deleteStory": "Supprimer la story",
+  "groups": "Groupes",
+  "searchGroups": "Rechercher un groupe",
+  "deleteGroup": "Supprimer le groupe",
+  "confirmGroupTitle": "Saisis le nom du groupe pour confirmer",
+  "announcement": "Message à tous",
+  "announcementPlaceholder": "Texte de l’annonce",
+  "announcementPreview": "Aperçu",
+  "announcementCount": "{{count}} destinataires recevront ce message.",
+  "announcementConfirm": "Je confirme l’envoi à tous les destinataires.",
+  "sendAnnouncement": "Envoyer l’annonce",
+  "confirmAction": "Confirmer cette action ?",
+  "errors": {
+    "search": "Impossible de rechercher les utilisateurs.",
+    "stories": "Impossible de charger toutes les stories.",
+    "action": "L’action n’a pas pu être effectuée."
+  },
+  "success": {
+    "updated": "Badge mis à jour.",
+    "deleted": "Élément supprimé."
+  }
+}

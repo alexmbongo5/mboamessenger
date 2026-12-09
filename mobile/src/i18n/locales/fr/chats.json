@@ -1,0 +1,53 @@
+{
+  "conversationOptions": {
+    "title": "Plus d’options",
+    "contact": "Fiche de contact",
+    "contactFallback": "Contact",
+    "block": "Bloquer ce contact",
+    "unblock": "Débloquer ce contact",
+    "clear": "Vider cette discussion",
+    "delete": "Supprimer la discussion",
+    "cancel": "Annuler",
+    "close": "Fermer",
+    "online": "En ligne",
+    "onMboa": "Sur mboa",
+    "clearTitle": "Vider cette discussion ?",
+    "clearMessage": "Les messages seront supprimés de tes appareils. Les autres participants les conserveront.",
+    "clearConfirm": "Vider",
+    "blockTitle": "Bloquer {{contact}} ?",
+    "blockMessage": "Tu ne recevras plus ses messages. Les appels ne sont pas disponibles dans cette version.",
+    "blockConfirm": "Bloquer",
+    "unblockTitle": "Débloquer {{contact}} ?",
+    "unblockMessage": "Cette personne pourra de nouveau t’envoyer des messages.",
+    "unblockConfirm": "Débloquer",
+    "deleteTitle": "Supprimer cette discussion ?",
+    "deleteMessage": "Elle disparaîtra de ta liste et réapparaîtra si un nouveau message arrive.",
+    "deleteConfirm": "Supprimer"
+  },
+  "presence": {
+    "typing": "écrit…",
+    "offline": "Hors ligne",
+    "connecting": "Connexion…",
+    "activeRecently": "Actif récemment",
+    "seenTodayAt": "Vu aujourd’hui à {{time}}",
+    "seenYesterdayAt": "Vu hier à {{time}}",
+    "seenOn": "Vu le {{date}}"
+  },
+  "gallery": {
+    "save": "Enregistrer",
+    "saving": "Enregistrement…",
+    "downloadProgress": "Téléchargement : {{percent}} %",
+    "saved": "Enregistré dans la galerie",
+    "alreadySaved": "Déjà enregistré dans la galerie",
+    "errorTitle": "Enregistrement impossible",
+    "error": "Impossible d’enregistrer ce média. Vérifie le réseau et l’espace disponible, puis réessaie.",
+    "permissionTitle": "Autorisation nécessaire",
+    "permissionMessage": "mboa a besoin de l’autorisation d’ajout à la photothèque pour enregistrer ce média.",
+    "openSettings": "Ouvrir les réglages",
+    "retry": "Réessayer",
+    "choose": "Choisis le média à enregistrer",
+    "photo": "Photo {{count}}",
+    "video": "Vidéo {{count}}",
+    "close": "Fermer"
+  }
+}
