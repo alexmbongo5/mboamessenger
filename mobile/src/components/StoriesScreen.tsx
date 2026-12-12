@@ -30,6 +30,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
+import { useRouter } from 'expo-router';
 import {
   ApiClientError,
   beginClientAction,
@@ -38,10 +39,12 @@ import {
   getApiErrorMessage,
   logClientAction,
   storyApi,
+  postsApi,
   type ClientActionDiagnostic,
   type Story,
   type StoryFeed,
   type StoryGroup,
+  type Post,
 } from '../api/client';
 import { mergePendingMyStories, upsertMyStory } from '../api/storySyncSchemas';
 import { Avatar } from './Avatar';
@@ -1032,6 +1035,49 @@ function StoryContent({
   onPlaybackError?: () => void;
   onUnavailable?: () => void;
 }) {
+  const router = useRouter();
+  const accessToken = useAuthStore((state) => state.accessToken);
+  const [sharedPost, setSharedPost] = useState<Post | null>(null);
+  const [sharedPostUnavailable, setSharedPostUnavailable] = useState(false);
+  useEffect(() => {
+    if (!story.sharedPostId || !accessToken) {
+      setSharedPost(null);
+      setSharedPostUnavailable(Boolean(story.sharedPostId));
+      return;
+    }
+    let active = true;
+    setSharedPostUnavailable(false);
+    void postsApi.getById(story.sharedPostId, accessToken)
+      .then((result) => {
+        if (active) setSharedPost(result.post);
+      })
+      .catch(() => {
+        if (active) setSharedPostUnavailable(true);
+      });
+    return () => { active = false; };
+  }, [accessToken, story.sharedPostId]);
+  if (story.sharedPostId) {
+    return (
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.lg, backgroundColor: story.backgroundColor ?? palette.forest }}>
+        {sharedPostUnavailable ? (
+          <Text accessibilityRole="alert" style={{ color: '#FFFFFF', textAlign: 'center' }}>Cette publication n’est plus disponible</Text>
+        ) : sharedPost ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Voir la publication" onPress={() => router.push({ pathname: '/p/[id]', params: { id: sharedPost.id } } as never)} style={{ width: '100%', maxWidth: 420, minHeight: 240, borderRadius: radii.lg, backgroundColor: '#FFFFFF', padding: spacing.md, gap: spacing.sm }}>
+            <Text style={{ color: palette.forestDark, fontFamily: 'Inter_700Bold', fontSize: typography.body }}>{sharedPost.displayName}</Text>
+            {sharedPost.body ? <Text numberOfLines={4} style={{ color: palette.forestDark }}>{sharedPost.body}</Text> : null}
+            {sharedPost.media[0]?.thumbnailUrl || sharedPost.media[0]?.url ? (
+              <Image source={{ uri: sharedPost.media[0].thumbnailUrl ?? sharedPost.media[0].url }} resizeMode="cover" style={{ width: '100%', height: 160, borderRadius: radii.md }} />
+            ) : null}
+            <View style={{ minHeight: 48, alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ color: palette.forest, fontFamily: 'Inter_700Bold' }}>Voir la publication</Text>
+            </View>
+          </Pressable>
+        ) : (
+          <ActivityIndicator color="#FFFFFF" />
+        )}
+      </View>
+    );
+  }
   if ((story.type === 'photo' || story.type === 'video') && story.localMediaUri) {
     return (
       <LocalStoryMedia

@@ -7,7 +7,6 @@ import {
   Text,
   View,
 } from 'react-native';
-import { Album, Asset, requestPermissionsAsync } from 'expo-media-library';
 import * as Clipboard from 'expo-clipboard';
 import * as Sharing from 'expo-sharing';
 import QRCode from 'react-native-qrcode-svg';
@@ -89,9 +88,14 @@ export default function ShareAccountScreen() {
   };
 
   const saveImage = async () => {
+    if (Platform.OS === 'web') {
+      setFeedback(t('share.imageSharingUnavailable'));
+      return;
+    }
     setBusy(true);
     setFeedback('');
     try {
+      const { Album, Asset, requestPermissionsAsync } = await import('expo-media-library');
       const permission = await requestPermissionsAsync(true);
       if (!permission.granted) {
         setFeedback(t('share.galleryPermission'));

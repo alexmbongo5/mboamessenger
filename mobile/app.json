@@ -19,7 +19,10 @@
       "translucent": false
     },
     "ios": {
-      "bundleIdentifier": "com.mboa.messenger"
+      "bundleIdentifier": "com.mboa.messenger",
+      "associatedDomains": [
+        "applinks:mboamessenger.com"
+      ]
     },
     "android": {
       "package": "com.mboa.messenger",
@@ -34,6 +37,11 @@
               "scheme": "https",
               "host": "mboamessenger.com",
               "pathPrefix": "/u/"
+            },
+            {
+              "scheme": "https",
+              "host": "mboamessenger.com",
+              "pathPrefix": "/p/"
             }
           ],
           "category": ["BROWSABLE", "DEFAULT"]
@@ -63,6 +71,7 @@
     },
     "plugins": [
       "expo-router",
+      "@bacons/apple-targets",
       "expo-secure-store",
       "./plugins/withGalleryStoragePermissions.js",
       [
@@ -121,13 +130,14 @@
         }
       ],
       "expo-video",
+      "react-native-compressor",
       "expo-sharing",
       [
         "expo-notifications",
         {
           "color": "#14532D",
           "defaultChannel": "messages",
-          "enableBackgroundRemoteNotifications": false
+          "enableBackgroundRemoteNotifications": true
         }
       ],
       [

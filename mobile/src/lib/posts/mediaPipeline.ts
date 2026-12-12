@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 const imageThresholdBytes = 500 * 1024;
 const maximumImageDimension = 1600;
 const maximumVideoBytes = 100 * 1024 * 1024;
+const postMediaBounds = { width: 1080, height: 1350 };
 
 export type MediaPreparationInput = {
   type: 'image' | 'video';
@@ -21,6 +22,12 @@ export type MediaPreparationOptions = {
   maxStoredImageBytes?: number;
   imageCompressionThresholdBytes?: number;
   maxVideoBytes?: number;
+  maxImageWidth?: number;
+  maxImageHeight?: number;
+  maxVideoWidth?: number;
+  maxVideoHeight?: number;
+  signal?: AbortSignal;
+  onVideoProgress?: (progress: number) => void;
 };
 
 export type PreparedPostMedia = {
@@ -33,6 +40,26 @@ export type PreparedPostMedia = {
   compressed: boolean;
   originalSize: number;
 };
+
+export function getResizeDimensions(
+  width: number,
+  height: number,
+  maxWidth: number,
+  maxHeight: number,
+): { width: number; height: number; maxDimension: number } | null {
+  if (width <= 0 || height <= 0 || maxWidth <= 0 || maxHeight <= 0) {
+    throw new Error('Les dimensions du média sont invalides.');
+  }
+  const scale = Math.min(1, maxWidth / width, maxHeight / height);
+  if (scale >= 1) return null;
+  const resizedWidth = Math.max(1, Math.round(width * scale));
+  const resizedHeight = Math.max(1, Math.round(height * scale));
+  return {
+    width: resizedWidth,
+    height: resizedHeight,
+    maxDimension: Math.max(resizedWidth, resizedHeight),
+  };
+}
 
 async function readBlob(uri: string, providedBlob?: Blob): Promise<Blob> {
   if (providedBlob) return providedBlob;
@@ -58,6 +85,75 @@ export async function prepareMediaForUpload(
   const originalSize = media.size || await fileSize(media.uri);
   if (media.type === 'video') {
     const maxBytes = options.maxVideoBytes ?? maximumVideoBytes;
+    const resize = options.maxVideoWidth && options.maxVideoHeight
+      ? getResizeDimensions(
+          media.width,
+          media.height,
+          options.maxVideoWidth,
+          options.maxVideoHeight,
+        )
+      : null;
+    if (resize) {
+      if (options.signal?.aborted) throw new Error('Le redimensionnement de la vidéo a été annulé.');
+      let uri: string;
+      let blob: Blob | undefined;
+      let mimeType: string;
+      if (Platform.OS === 'web') {
+        const result = await import('./videoResize.web').then(({ resizeVideoForWeb }) =>
+          resizeVideoForWeb(media.uri, providedBlob, resize, options.signal, options.onVideoProgress));
+        blob = result.blob;
+        uri = URL.createObjectURL(blob);
+        mimeType = result.mimeType;
+      } else {
+        const { Video } = await import('react-native-compressor');
+        let cancellationId: string | undefined;
+        const cancelCompression = () => {
+          if (cancellationId) Video.cancelCompression(cancellationId);
+        };
+        options.signal?.addEventListener('abort', cancelCompression, { once: true });
+        try {
+          uri = await Video.compress(media.uri, {
+            compressionMethod: 'manual',
+            maxSize: resize.maxDimension,
+            minimumFileSizeForCompress: 0,
+            getCancellationId: (id) => {
+              cancellationId = id;
+              if (options.signal?.aborted) cancelCompression();
+            },
+          }, options.onVideoProgress);
+        } finally {
+          options.signal?.removeEventListener('abort', cancelCompression);
+        }
+        mimeType = 'video/mp4';
+      }
+      if (options.signal?.aborted) {
+        if (Platform.OS === 'web' && uri.startsWith('blob:')) URL.revokeObjectURL(uri);
+        else if (Platform.OS !== 'web') {
+          const temporary = new ExpoFile(uri);
+          if (temporary.exists) temporary.delete();
+        }
+        throw new Error('Le redimensionnement de la vidéo a été annulé.');
+      }
+      const size = blob?.size ?? await fileSize(uri);
+      if (size > maxBytes) {
+        if (Platform.OS === 'web' && uri.startsWith('blob:')) URL.revokeObjectURL(uri);
+        else if (Platform.OS !== 'web') {
+          const temporary = new ExpoFile(uri);
+          if (temporary.exists) temporary.delete();
+        }
+        throw new Error(`Cette vidéo dépasse la limite de ${Math.floor(maxBytes / (1024 * 1024))} Mo après redimensionnement.`);
+      }
+      return {
+        uri,
+        ...(blob ? { blob } : {}),
+        mimeType,
+        size,
+        width: resize.width,
+        height: resize.height,
+        compressed: true,
+        originalSize,
+      };
+    }
     if (originalSize > maxBytes) throw new Error(`Cette vidéo dépasse la limite de ${Math.floor(maxBytes / (1024 * 1024))} Mo.`);
     return {
       uri: media.uri,
@@ -74,8 +170,11 @@ export async function prepareMediaForUpload(
   if (originalSize > (options.maxImageBytes ?? 50 * 1024 * 1024)) {
     throw new Error(`Cette image dépasse la limite de ${Math.floor((options.maxImageBytes ?? 50 * 1024 * 1024) / (1024 * 1024))} Mo.`);
   }
+  const maxImageWidth = options.maxImageWidth ?? maximumImageDimension;
+  const maxImageHeight = options.maxImageHeight ?? maximumImageDimension;
+  const resize = getResizeDimensions(media.width, media.height, maxImageWidth, maxImageHeight);
   const mustReencode = originalSize > (options.imageCompressionThresholdBytes ?? imageThresholdBytes)
-    || Math.max(media.width, media.height) > maximumImageDimension
+    || resize !== null
     || !['image/jpeg', 'image/png', 'image/webp'].includes(media.mimeType);
   if (!mustReencode) {
     return {
@@ -90,11 +189,10 @@ export async function prepareMediaForUpload(
     };
   }
 
-  const scale = Math.min(1, maximumImageDimension / Math.max(media.width, media.height));
-  const actions = scale < 1
-    ? media.width >= media.height
-      ? [{ resize: { width: Math.round(media.width * scale) } }]
-      : [{ resize: { height: Math.round(media.height * scale) } }]
+  const actions = resize
+    ? resize.width / media.width <= resize.height / media.height
+      ? [{ resize: { width: resize.width } }]
+      : [{ resize: { height: resize.height } }]
     : [];
   const temporaryInputUri = Platform.OS === 'web' && providedBlob
     ? URL.createObjectURL(providedBlob)
@@ -133,6 +231,13 @@ export async function prepareMediaForUpload(
 export function preparePostMedia(
   media: MediaPreparationInput,
   providedBlob?: Blob,
+  options: Pick<MediaPreparationOptions, 'signal' | 'onVideoProgress'> = {},
 ): Promise<PreparedPostMedia> {
-  return prepareMediaForUpload(media, providedBlob);
+  return prepareMediaForUpload(media, providedBlob, {
+    ...options,
+    maxImageWidth: postMediaBounds.width,
+    maxImageHeight: postMediaBounds.height,
+    maxVideoWidth: postMediaBounds.width,
+    maxVideoHeight: postMediaBounds.height,
+  });
 }

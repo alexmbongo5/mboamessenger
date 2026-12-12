@@ -1,0 +1,5 @@
+{
+  "type": "notification-service",
+  "bundleIdentifier": ".notification-service",
+  "deploymentTarget": "15.1"
+}

@@ -51,6 +51,7 @@
     "expo-sharing": "57.0.22",
     "expo-splash-screen": "~57.0.9",
     "expo-sqlite": "~57.0.3",
+    "expo-task-manager": "~57.0.24",
     "expo-video": "57.0.5",
     "expo-video-thumbnails": "57.0.2",
     "i18next": "27.1.1",
@@ -58,6 +59,7 @@
     "react-dom": "19.2.3",
     "react-i18next": "18.0.1",
     "react-native": "0.86.3",
+    "react-native-compressor": "2.0.6",
     "react-native-gesture-handler": "2.32.0",
     "react-native-keyboard-controller": "1.21.9",
     "react-native-nitro-image": "0.15.2",
@@ -74,6 +76,7 @@
     "zustand": "5.0.15"
   },
   "devDependencies": {
+    "@bacons/apple-targets": "^5.0.0",
     "@types/react": "19.2.18",
     "babel-plugin-transform-remove-console": "^6.9.4",
     "eas-cli": "27.10.0",

@@ -19,6 +19,7 @@ export const storySchema = z.object({
   pattern: z.enum(['none', 'adinkra']).nullable().default(null),
   font: z.enum(['sans', 'serif', 'rounded']).nullable().default(null),
   durationSeconds: z.number().int().nullable().default(null),
+  sharedPostId: z.string().nullable().optional(),
   createdAt: z.string().refine((value) => Number.isFinite(Date.parse(value))),
   expiresAt: z.string().refine((value) => Number.isFinite(Date.parse(value))),
   viewed: z.boolean().default(false),

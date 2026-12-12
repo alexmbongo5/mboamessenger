@@ -19,7 +19,7 @@ import {
   useAudioRecorderState,
 } from 'expo-audio';
 import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Animated as RNAnimated,
@@ -46,6 +46,7 @@ import {
 } from 'react-native';
 import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { KeyboardChatScrollView } from 'react-native-keyboard-controller';
 import Animated, {
   FadeIn,
   FadeInDown,
@@ -56,6 +57,8 @@ import Animated, {
   withSpring,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { PostMediaCard, type MediaOrigin } from './posts/PostMediaCard';
+import { PostMediaViewer } from './posts/PostMediaViewer';
 import {
   ApiClientError,
   blocksApi,
@@ -89,6 +92,7 @@ import { realtimeSocketManager } from '../realtime/socketManager';
 import { formatDaySeparator, formatLastSeen, formatLocalTime } from '../lib/dateTime';
 import { useDateTimeRefresh } from '../lib/useDateTimeRefresh';
 import {
+  acknowledgeQueuedMessage,
   enqueueMessage,
   enqueueMessageDeletion,
   clearLocalConversationMessages,
@@ -1055,6 +1059,8 @@ function SharedPostPreview({ postId }: { postId: string }) {
   const isOnline = useSyncStore((state) => state.isOnline);
   const [post, setPost] = useState<Post | null>(null);
   const [mediaUri, setMediaUri] = useState<string>();
+  const [mediaUris, setMediaUris] = useState<Record<string, string>>({});
+  const [mediaViewer, setMediaViewer] = useState<{ index: number; origin: MediaOrigin } | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -1069,7 +1075,10 @@ function SharedPostPreview({ postId }: { postId: string }) {
         const media = cachedPost?.media[0];
         if (media) {
           const cached = await getCachedMedia(`post:${cachedPost.id}:${media.id}`);
-          if (active) setMediaUri(cached?.uri);
+          if (active) {
+            setMediaUri(cached?.uri);
+            if (cached) setMediaUris({ [`post:${cachedPost.id}:${media.id}`]: cached.uri });
+          }
         }
       }).finally(() => { if (active) setLoading(false); });
       return () => { active = false; };
@@ -1081,11 +1090,21 @@ function SharedPostPreview({ postId }: { postId: string }) {
         for (const media of result.post.media) {
           const key = `post:${result.post.id}:${media.id}`;
           void cacheMedia(key, media.url, `${media.id}.${media.type === 'video' ? 'mp4' : 'jpg'}`)
-            .then((cached) => { if (active && media.type === 'image') setMediaUri(cached.uri); })
+            .then((cached) => {
+              if (active) {
+                setMediaUris((current) => ({ ...current, [key]: cached.uri }));
+                if (media.type === 'image') setMediaUri(cached.uri);
+              }
+            })
             .catch((error: unknown) => console.warn('Shared post media could not be cached.', error));
           if (media.thumbnailUrl) {
             void cacheMedia(`${key}:thumb`, media.thumbnailUrl, `${media.id}-thumb.jpg`)
-              .then((cached) => { if (active && media.type === 'video') setMediaUri(cached.uri); })
+              .then((cached) => {
+                if (active) {
+                  setMediaUris((current) => ({ ...current, [`${key}:thumb`]: cached.uri }));
+                  if (media.type === 'video') setMediaUri(cached.uri);
+                }
+              })
               .catch((error: unknown) => console.warn('Shared post thumbnail could not be cached.', error));
           }
         }
@@ -1116,13 +1135,43 @@ function SharedPostPreview({ postId }: { postId: string }) {
   const media = post?.media[0];
   return (
     <View style={{ marginBottom: spacing.sm, borderLeftWidth: 3, borderLeftColor: colors.accent, backgroundColor: colors.raised, borderRadius: radii.sm, overflow: 'hidden' }}>
-      {media && mediaUri ? <Image source={{ uri: mediaUri }} contentFit="cover" style={{ width: '100%', aspectRatio: Math.max(0.7, Math.min(1.8, media.width / media.height)) }} /> : null}
+      {post && media ? (
+        <PostMediaCard
+          postId={post.id}
+          media={post.media}
+          mediaUris={mediaUris}
+          activeVideoId={null}
+          authorName={post.displayName}
+          authorAvatarUrl={post.avatarUrl}
+          caption={post.caption}
+          body={post.body}
+          likeCount={post.likeCount}
+          commentCount={post.commentCount}
+          isLiked={post.isLiked}
+          onOpen={(index, origin) => setMediaViewer({ index, origin })}
+        />
+      ) : null}
       <View style={{ padding: spacing.sm, gap: spacing.xs }}>
         <Text style={{ color: colors.primary, fontFamily: 'Inter_600SemiBold', fontSize: typography.caption }}>{post?.displayName ?? (loading ? t('title') : '')}</Text>
         {post?.caption ? <Text numberOfLines={2} style={{ color: colors.secondaryText, fontSize: typography.caption }}>{post.caption}</Text> : null}
         {post?.body ? <Text numberOfLines={3} style={{ color: colors.text, fontSize: typography.secondary }}>{post.body}</Text> : null}
         {!media && !post?.body && !post?.caption && !loading ? <Text style={{ color: colors.mutedText, fontSize: typography.caption }}>{t('title')}</Text> : null}
       </View>
+      {post && mediaViewer ? (
+        <PostMediaViewer
+          post={post}
+          media={post.media}
+          initialIndex={mediaViewer.index}
+          origin={mediaViewer.origin}
+          mediaUris={mediaUris}
+          isOnline={isOnline !== false}
+          accessToken={accessToken}
+          onClose={() => setMediaViewer(null)}
+          onLike={() => undefined}
+          onComments={() => undefined}
+          onShare={() => undefined}
+        />
+      ) : null}
     </View>
   );
 }
@@ -1738,7 +1787,10 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
   const [documentCaption, setDocumentCaption] = useState('');
   const [sendingDocument, setSendingDocument] = useState(false);
   const webPhotoObjectUrls = useRef(new Set<string>());
+  const outgoingMessageStartedAt = useRef(new Map<string, number>());
   const listRef = useRef<FlatList<TimelineRow> | null>(null);
+  const listTouchStart = useRef<{ x: number; y: number } | null>(null);
+  const chatListContentPadding = useSharedValue(0);
   const inputRef = useRef<TextInput>(null);
   useEffect(() => {
     setIsPeerOnline(false);
@@ -1792,6 +1844,30 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
     setPhotoPreviewVisible(false);
   }, [releasePhotoPreviewUri, selectedPhotos]);
 
+  useLayoutEffect(() => {
+    for (const [clientMessageId, startedAt] of outgoingMessageStartedAt.current) {
+      const message = messages.find((candidate) =>
+        candidate.id === clientMessageId || candidate.clientMessageId === clientMessageId,
+      );
+      if (!message) {
+        outgoingMessageStartedAt.current.delete(clientMessageId);
+        continue;
+      }
+      if (message.status === 'failed') {
+        outgoingMessageStartedAt.current.delete(clientMessageId);
+        continue;
+      }
+      if (message.status === 'sending') continue;
+      const displayedAt = performance.now();
+      console.info('message_send_client_timing', {
+        clientMessageId,
+        t0: startedAt,
+        t5: displayedAt,
+        appToBubbleMs: displayedAt - startedAt,
+      });
+      outgoingMessageStartedAt.current.delete(clientMessageId);
+    }
+  }, [messages]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => {
     setSelectedMessageIds((current) => {
@@ -1989,6 +2065,20 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
   const emojiBottomAreaHeight = messageMenu || emojiSearchFocused ? 60 : emojiPanelHeight;
 
   useEffect(() => {
+    chatListContentPadding.value =
+      composerAreaHeight +
+      (Platform.OS === 'web' ? 0 : insets.bottom) +
+      spacing.md +
+      (emojiPanelVisible ? emojiBottomAreaHeight : 0);
+  }, [
+    chatListContentPadding,
+    composerAreaHeight,
+    emojiBottomAreaHeight,
+    emojiPanelVisible,
+    insets.bottom,
+  ]);
+
+  useEffect(() => {
     if (!emojiPanelVisible) return;
     if (Platform.OS !== 'android') return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -1997,11 +2087,6 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
     });
     return () => subscription.remove();
   }, [emojiPanelVisible]);
-
-  useEffect(() => {
-    if (!emojiPanelVisible) return;
-    requestAnimationFrame(() => scrollToLatest(false));
-  }, [emojiPanelVisible, scrollToLatest]);
 
   useEffect(() => {
     if (Platform.OS !== 'web' || !emojiVisible) return;
@@ -2109,6 +2194,7 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
   }, [accessToken, conversationId, isLoadingOlder, nextBefore]);
 
   const sendMessage = useCallback(async (retryMessage?: ConversationMessage) => {
+    const sendPressedAt = performance.now();
     if (!conversationId || !accessToken || (conversation?.type === 'direct' && peerBlocked)) return;
     const text = retryMessage?.text ?? draft.trim();
     if (!text) return;
@@ -2116,49 +2202,26 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
       setErrorMessage('Un message ne peut pas dépasser 4 000 caractères.');
       return;
     }
-    let activeConversationId = conversationId;
-    if (conversation?.id.startsWith('client:') && conversation.peerUserId) {
-      if (resolvingPendingConversation.current) return;
-      if (isOnline === false) {
-        setErrorMessage(i18n.t('profile:share.connectionRequired'));
-        return;
-      }
-      resolvingPendingConversation.current = true;
-      setErrorMessage('');
-      try {
-        const created = await conversationApi.createFromUser(
-          { userId: conversation.peerUserId },
-          accessToken,
-        );
-        activeConversationId = created.id;
-        await replaceLocalConversation(conversationId, created);
-        setConversation(created);
-        setConnectionState('connecting');
-      } catch (error) {
-        setErrorMessage(error instanceof ApiClientError && error.code === 'USER_NOT_FOUND'
-          ? i18n.t('profile:share.unavailable')
-          : getApiErrorMessage(error, i18n.t('profile:share.createFailed')));
-        resolvingPendingConversation.current = false;
-        return;
-      }
-      resolvingPendingConversation.current = false;
-    }
+    if (conversation?.id.startsWith('client:') && resolvingPendingConversation.current) return;
     const clientMessageId = retryMessage?.id ?? Crypto.randomUUID();
-    const optimistic: ConversationMessage = retryMessage
+    const realtimeEligible = !retryMessage && !replyingTo?.id && Boolean(user?.id);
+    if (realtimeEligible) outgoingMessageStartedAt.current.set(clientMessageId, sendPressedAt);
+    let activeConversationId = conversationId;
+    let optimistic: ConversationMessage = retryMessage
       ? { ...retryMessage, status: 'sending' }
       : {
-      id: clientMessageId,
-      conversationId: activeConversationId,
-      senderId: user?.id ?? '',
-      text,
-      createdAt: new Date().toISOString(),
-      status: 'sending',
-      reactions: [],
-      replyTo: replyingTo
-        ? { id: replyingTo.id, text: replyingTo.text, senderId: replyingTo.senderId }
-        : null,
-      storyPreview: null,
-    };
+          id: clientMessageId,
+          conversationId: activeConversationId,
+          senderId: user?.id ?? '',
+          text,
+          createdAt: new Date().toISOString(),
+          status: 'sending',
+          reactions: [],
+          replyTo: replyingTo
+            ? { id: replyingTo.id, text: replyingTo.text, senderId: replyingTo.senderId }
+            : null,
+          storyPreview: null,
+        };
     setErrorMessage('');
     if (!retryMessage) {
       setMessages((current) => mergeMessages(current, [optimistic]));
@@ -2174,15 +2237,73 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch((error: unknown) => {
       console.warn('Retour haptique indisponible.', error);
     });
+    if (conversation?.id.startsWith('client:') && conversation.peerUserId) {
+      if (isOnline === false) {
+        if (!retryMessage) {
+          outgoingMessageStartedAt.current.delete(clientMessageId);
+          setMessages((current) => current.filter((message) => message.id !== clientMessageId));
+          setDraft(text);
+          setReplyingTo(replyingTo);
+        }
+        setErrorMessage(i18n.t('profile:share.connectionRequired'));
+        return;
+      }
+      resolvingPendingConversation.current = true;
+      setErrorMessage('');
+      try {
+        const created = await conversationApi.createFromUser(
+          { userId: conversation.peerUserId },
+          accessToken,
+        );
+        activeConversationId = created.id;
+        await replaceLocalConversation(conversationId, created);
+        setConversation(created);
+        optimistic = { ...optimistic, conversationId: activeConversationId };
+        setMessages((current) => current.map((message) =>
+          message.id === clientMessageId ? optimistic : message,
+        ));
+        setConnectionState('connecting');
+      } catch (error) {
+        if (!retryMessage) {
+          outgoingMessageStartedAt.current.delete(clientMessageId);
+          setMessages((current) => current.filter((message) => message.id !== clientMessageId));
+          setDraft(text);
+          setReplyingTo(replyingTo);
+        }
+        setErrorMessage(error instanceof ApiClientError && error.code === 'USER_NOT_FOUND'
+          ? i18n.t('profile:share.unavailable')
+          : getApiErrorMessage(error, i18n.t('profile:share.createFailed')));
+        resolvingPendingConversation.current = false;
+        return;
+      }
+      resolvingPendingConversation.current = false;
+    }
+    const immediateSend = realtimeEligible && user?.id
+      ? realtimeSocketManager.sendMessage(
+          user.id,
+          activeConversationId,
+          clientMessageId,
+          text,
+          sendPressedAt,
+        )
+      : Promise.resolve(null);
+    let queuedLocally = true;
     try {
       await enqueueMessage(optimistic);
-      wakeSync();
     } catch (error) {
+      queuedLocally = false;
       console.error('Impossible d’enregistrer le message dans la file locale.', error);
-      setMessages((current) => current.map((message) =>
-        message.id === clientMessageId ? { ...message, status: 'failed' } : message,
-      ));
       setErrorMessage('Impossible d’enregistrer ce message sur cet appareil.');
+    }
+    try {
+      const serverMessage = await immediateSend;
+      if (serverMessage && queuedLocally) {
+        await acknowledgeQueuedMessage(clientMessageId, serverMessage, [], false);
+      }
+      if (!serverMessage && queuedLocally) wakeSync();
+    } catch (error) {
+      console.warn('L’envoi WebSocket direct a échoué ; la file locale sera synchronisée.', error);
+      if (queuedLocally) wakeSync();
     }
     if (activeConversationId !== conversationId) {
       router.replace({
@@ -2659,12 +2780,37 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
               return;
             }
             if (socketEvent.type === 'message_ack') {
-              const { clientMessageId, message } = socketEvent.data;
-              if (message.conversationId !== conversationId) return;
+              const { message } = socketEvent.data;
+              const clientMessageId = socketEvent.data.clientMessageId ?? message.clientMessageId;
+              if (!clientMessageId) return;
+              if (
+                message.conversationId !== conversationId &&
+                !messagesRef.current.some((item) => item.id === clientMessageId)
+              ) return;
               setMessages((current) => mergeMessages(
                 current.filter((item) => item.id !== clientMessageId),
                 [{ ...message, status: 'sent' }],
               ));
+              return;
+            }
+            if (socketEvent.type === 'message_status') {
+              const failedMessage = messagesRef.current.find((message) =>
+                message.id === socketEvent.data.messageId ||
+                message.id === socketEvent.data.clientMessageId,
+              );
+              const matchesClientMessage = failedMessage?.id === socketEvent.data.clientMessageId
+                || failedMessage?.clientMessageId === socketEvent.data.clientMessageId;
+              if (!failedMessage || (
+                socketEvent.data.conversationId !== conversationId &&
+                !matchesClientMessage
+              )) return;
+              const updatedMessage = { ...failedMessage, status: 'failed' as const };
+              setMessages((current) => current.map((message) =>
+                message.id === failedMessage.id ? updatedMessage : message,
+              ));
+              void saveMessages([updatedMessage]).catch((error: unknown) => {
+                console.error('Impossible d’enregistrer le refus différé du message.', error);
+              });
               return;
             }
             if (socketEvent.type === 'receipt') {
@@ -2738,8 +2884,15 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
               const incoming = socketEvent.data;
               void filterLocallyDeletedMessages([incoming]).then(async ([visible]) => {
                 if (!visible) return;
+                const pendingOwnMessage = visible.senderId === user?.id
+                  ? messagesRef.current.find((message) =>
+                      message.id === visible.id ||
+                      (visible.clientMessageId !== undefined && message.id === visible.clientMessageId),
+                    )
+                  : undefined;
                 const messageForUI = {
                   ...visible,
+                  ...(pendingOwnMessage?.status === 'sending' ? { status: 'sending' as const } : {}),
                   ...(incoming.clientMessageId ? { clientMessageId: incoming.clientMessageId } : {}),
                 };
                 await saveMessages([messageForUI]);
@@ -2910,6 +3063,10 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
       console.warn('Impossible d’ouvrir les réglages de l’application.', reason);
     });
   };
+
+  const onChatListEndVisible = useCallback((visible: boolean) => {
+    wasAtBottom.current = visible;
+  }, []);
 
   const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const atBottom = event.nativeEvent.contentOffset.y <= 80;
@@ -4307,13 +4464,42 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
                 viewabilityConfig={viewabilityConfig}
                 onEndReached={() => void loadOlder()}
                 onEndReachedThreshold={0.3}
+                renderScrollComponent={Platform.OS === 'web' ? undefined : (props) => (
+                  <KeyboardChatScrollView
+                    {...props}
+                    inverted
+                    keyboardLiftBehavior="whenAtEnd"
+                    extraContentPadding={chatListContentPadding}
+                    onEndVisible={onChatListEndVisible}
+                  />
+                )}
                 onScroll={onScroll}
                 scrollEventThrottle={16}
                 keyboardShouldPersistTaps="handled"
-                keyboardDismissMode="on-drag"
-                onTouchStart={() => NativeKeyboard.dismiss()}
+                keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+                onTouchStart={(event) => {
+                  listTouchStart.current = {
+                    x: event.nativeEvent.pageX,
+                    y: event.nativeEvent.pageY,
+                  };
+                }}
+                onTouchEnd={(event) => {
+                  const start = listTouchStart.current;
+                  listTouchStart.current = null;
+                  if (!start) return;
+                  const moved = Math.hypot(
+                    event.nativeEvent.pageX - start.x,
+                    event.nativeEvent.pageY - start.y,
+                  );
+                  if (moved < 10) NativeKeyboard.dismiss();
+                }}
+                onTouchCancel={() => {
+                  listTouchStart.current = null;
+                }}
                 contentContainerStyle={{
-                  paddingTop: composerAreaHeight + spacing.md,
+                  paddingTop: Platform.OS === 'web'
+                    ? composerAreaHeight + spacing.md + (emojiPanelVisible ? emojiBottomAreaHeight : 0)
+                    : undefined,
                   paddingBottom: spacing.md,
                 }}
                 ListEmptyComponent={
@@ -4548,7 +4734,6 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
                 onSelectionChange={setInputSelection}
                 onInputFocus={() => {
                   setInputMode('keyboard');
-                  requestAnimationFrame(() => scrollToLatest(false));
                 }}
                 onInputContentSizeChange={(height) => setInputHeight(
                   Math.min(maxInputHeight, Math.max(minInputHeight, height)),

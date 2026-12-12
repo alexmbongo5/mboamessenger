@@ -244,6 +244,9 @@ function makeMessageDb(
         if (request.url.endsWith('/reserve-message-sequence')) {
           return Response.json({ sequence: 2 });
         }
+        if (request.url.endsWith('/queue-delivery-push')) {
+          return new Response(null, { status: 202 });
+        }
         events.push(body);
         return request.url.endsWith('/record-receipt')
           ? Response.json({ recorded: true })
@@ -390,6 +393,79 @@ describe('conversation WebSocket authorization', () => {
         },
       }),
     ]);
+  });
+
+  it('writes the sender outbox and schedules an alarm before ack without D1 or another Durable Object', async () => {
+    const operations: string[] = [];
+    const sql = {
+      exec: (statement: string) => {
+        operations.push(statement);
+        return { toArray: () => [] };
+      },
+    };
+    const db = { prepare: vi.fn() };
+    const namespace = { get: vi.fn() };
+    const attachment = {
+      userId: 'member-123',
+      tokenVersion: 0,
+      deviceId: 'device-123',
+      connectedAt: Date.now(),
+      protocolVersion: 2 as const,
+      handshakeComplete: true,
+      lastAcknowledgedSequence: 0,
+      rateWindowStartedAt: Date.now(),
+      rateMessageCount: 0,
+    };
+    const sent: string[] = [];
+    const state = makeDurableObjectState({
+      storage: {
+        sql,
+        setAlarm: async () => {
+          operations.push('alarm');
+        },
+      },
+      waitUntil: () => {},
+    });
+    const hub = new ConversationHub(state, {
+      DB: db as unknown as D1Database,
+      CONVERSATIONS: namespace as unknown as DurableObjectNamespace,
+      JWT_SECRET: jwtSecret,
+    });
+    const socket = {
+      deserializeAttachment: () => attachment,
+      serializeAttachment: () => {},
+      readyState: WebSocket.OPEN,
+      send: (message: string) => {
+        operations.push('ack');
+        sent.push(message);
+      },
+    } as unknown as WebSocket;
+
+    await hub.webSocketMessage(socket, JSON.stringify({
+      type: 'send_message',
+      conversationId: 'conversation-123',
+      clientMessageId: '4f9a4f3e-6847-4d43-9db5-3291b48773e4',
+      text: 'durable ack',
+    }));
+
+    const acknowledgement = JSON.parse(sent[0]);
+    expect(acknowledgement).toMatchObject({
+      type: 'message_ack',
+      data: {
+        clientMessageId: '4f9a4f3e-6847-4d43-9db5-3291b48773e4',
+        message: {
+          id: expect.any(String),
+          conversationId: 'conversation-123',
+          createdAt: expect.any(String),
+        },
+      },
+    });
+    expect(acknowledgement.data.message.seq).toBeUndefined();
+    expect(db.prepare).not.toHaveBeenCalled();
+    expect(namespace.get).not.toHaveBeenCalled();
+    expect(operations.findIndex((operation) => operation.includes('INSERT INTO sender_message_outbox')))
+      .toBeLessThan(operations.indexOf('alarm'));
+    expect(operations.indexOf('alarm')).toBeLessThan(operations.indexOf('ack'));
   });
 
   it('requires the V2 hello handshake before replaying events', async () => {
@@ -592,6 +668,7 @@ describe('conversation WebSocket authorization', () => {
         rateWindowStartedAt: Date.now(),
         rateMessageCount: 0,
       }),
+      serializeAttachment: vi.fn(),
       close: vi.fn(),
     };
     const otherSocket = {

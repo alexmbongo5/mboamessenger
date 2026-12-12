@@ -1,9 +1,12 @@
 import type { WorkerBindings } from '../env';
+import { createDeliveryReceiptToken } from './delivery-receipt-token';
 
-type PushBindings = Pick<WorkerBindings, 'DB' | 'EXPO_ACCESS_TOKEN'>;
+type PushBindings = Pick<WorkerBindings, 'DB' | 'EXPO_ACCESS_TOKEN' | 'DELIVERY_RECEIPT_SECRET'>;
 
 type PushRecipient = {
+  user_id: string;
   token: string;
+  platform: 'android' | 'ios' | 'unknown';
   title: string;
   conversation_type: 'direct' | 'group';
   language?: string | null;
@@ -13,6 +16,7 @@ type PushRecipient = {
   show_preview: number;
   sound: number;
   vibration: number;
+  muted: number;
   unread_count: number;
 };
 
@@ -169,11 +173,27 @@ async function sendReceipts(env: PushBindings, receipts: Map<string, string>): P
 
 export async function sendMessagePushNotifications(
   env: PushBindings,
-  input: { conversationId: string; senderId: string; type: string; text: string },
-): Promise<void> {
+  input: {
+    conversationId: string;
+    messageId: string;
+    senderId: string;
+    sequence: number;
+    type: string;
+    text: string;
+    recipientIds: string[];
+  },
+): Promise<boolean> {
+  if (!input.recipientIds.length) return true;
+  const receiptSecret = env.DELIVERY_RECEIPT_SECRET;
+  if (!receiptSecret) {
+    throw new Error('DELIVERY_RECEIPT_SECRET is not configured for message delivery pushes.');
+  }
+  const placeholders = input.recipientIds.map(() => '?').join(', ');
   const query = await env.DB.prepare(
     `SELECT
+       recipient.user_id,
        token.token,
+       token.platform,
        CASE WHEN conversation.type = 'group' THEN conversation.title ELSE sender.display_name END AS title,
        conversation.type AS conversation_type,
        recipient_user.language AS language,
@@ -183,6 +203,16 @@ export async function sendMessagePushNotifications(
        token.show_preview,
        token.sound,
        token.vibration,
+       CASE WHEN recipient.muted_at IS NOT NULL
+          OR recipient.muted_until = 0
+          OR (recipient.muted_until IS NOT NULL AND recipient.muted_until > unixepoch())
+          OR EXISTS (
+            SELECT 1 FROM mutes AS active_mute
+            WHERE active_mute.conversation_id = recipient.conversation_id
+              AND active_mute.user_id = recipient.user_id
+              AND (active_mute.muted_until IS NULL OR active_mute.muted_until > unixepoch())
+          )
+         THEN 1 ELSE 0 END AS muted,
        (
          SELECT COUNT(*)
          FROM messages AS unread
@@ -205,11 +235,7 @@ export async function sendMessagePushNotifications(
      JOIN users AS sender ON sender.id = ?
      WHERE recipient.conversation_id = ?
        AND recipient.user_id != ?
-       AND recipient.muted_at IS NULL
-       AND (
-         recipient.muted_until IS NULL
-         OR (recipient.muted_until != 0 AND recipient.muted_until <= unixepoch())
-       )
+       AND recipient.user_id IN (${placeholders})
        AND NOT (
          conversation.type = 'direct'
          AND sender.role != 'admin'
@@ -219,67 +245,106 @@ export async function sendMessagePushNotifications(
               OR (block.blocker_id = ? AND block.blocked_id = recipient.user_id)
          )
        )
-       AND NOT EXISTS (
-         SELECT 1 FROM mutes AS mute
-         WHERE mute.conversation_id = recipient.conversation_id
-           AND mute.user_id = recipient.user_id
-           AND (mute.muted_until IS NULL OR mute.muted_until > unixepoch())
-       )`,
+       `,
   ).bind(
     input.senderId,
     input.conversationId,
     input.senderId,
+    ...input.recipientIds,
     input.senderId,
     input.senderId,
   ).all<PushRecipient>();
   if (!query.success) throw new Error('D1 could not find push recipients.');
-  if (!query.results.length) return;
+  if (!query.results.length) return true;
 
   const receipts = new Map<string, string>();
   const ticketErrors = new Map<string, number>();
-  for (let index = 0; index < query.results.length; index += 100) {
-    const recipients = query.results.slice(index, index + 100);
-    const messages = recipients.map((recipient) => {
-      const language = getPushLanguage(recipient.language);
-      const preview = getPreview(input.type, input.text, Boolean(recipient.show_preview), language);
-      return {
-        to: recipient.token,
-        title: recipient.title || recipient.sender_name,
-        body: recipient.conversation_type === 'group'
+  let retryNeeded = false;
+  const platformGroups = (['android', 'ios', 'unknown'] as const)
+    .map((platform) => query.results.filter((recipient) => recipient.platform === platform));
+  for (const platformRecipients of platformGroups) {
+    for (let index = 0; index < platformRecipients.length; index += 100) {
+      const recipients = platformRecipients.slice(index, index + 100);
+      const messages = await Promise.all(recipients.map(async (recipient) => {
+        const language = getPushLanguage(recipient.language);
+        const muted = recipient.muted === 1;
+        const preview = getPreview(input.type, input.text, Boolean(recipient.show_preview), language);
+        const title = recipient.title || recipient.sender_name;
+        const body = recipient.conversation_type === 'group'
           ? `${recipient.sender_name}: ${preview}`
-          : preview,
-        sound: recipient.sound ? 'default' : null,
-        badge: recipient.unread_count,
-        channelId: recipient.vibration
-          ? recipient.sound ? 'messages' : 'messages-vibration'
-          : recipient.sound ? 'messages-sound' : 'messages-silent',
-        collapseId: input.conversationId,
-        threadId: input.conversationId,
-        data: {
+          : preview;
+        const data: Record<string, unknown> = {
           type: 'message',
+          messageId: input.messageId,
           conversationId: input.conversationId,
+          sequence: input.sequence,
           senderName: recipient.sender_name,
           senderIsVerified: recipient.sender_is_verified === 1,
           conversationType: recipient.conversation_type,
           senderAvatarUrl: recipient.sender_avatar_url,
           preview,
-        },
-      };
-    });
-    const tickets = await sendExpoPushBatch(env, 'message', messages);
-    for (const [ticketIndex, ticket] of tickets.entries()) {
-      const token = recipients[ticketIndex]?.token;
-      if (!token) continue;
-      recordTicketError(ticketErrors, ticket);
-      if (ticket.status === 'error' && ticket.details?.error === 'DeviceNotRegistered') {
-        await deleteInvalidToken(env, token);
-      } else if (ticket.status === 'ok' && ticket.id) {
-        receipts.set(ticket.id, token);
+          title,
+          body,
+          showPreview: Boolean(recipient.show_preview),
+          soundEnabled: Boolean(recipient.sound) && !muted,
+          vibrationEnabled: Boolean(recipient.vibration) && !muted,
+          muted,
+        };
+        const { token } = await createDeliveryReceiptToken(receiptSecret, {
+          conversationId: input.conversationId,
+          messageId: input.messageId,
+          recipientId: recipient.user_id,
+          sequence: input.sequence,
+        });
+        data.deliveryReceiptToken = token;
+
+        if (recipient.platform === 'android') {
+          return {
+            to: recipient.token,
+            priority: 'high',
+            collapseId: input.conversationId,
+            data,
+          };
+        }
+
+        return {
+          to: recipient.token,
+          title,
+          body,
+          sound: recipient.sound && !muted ? 'default' : null,
+          badge: recipient.unread_count,
+          priority: muted ? 'normal' : 'high',
+          interruptionLevel: muted ? 'passive' : 'active',
+          mutableContent: recipient.platform === 'ios',
+          collapseId: input.conversationId,
+          threadId: input.conversationId,
+          data,
+        };
+      }));
+      const tickets = await sendExpoPushBatch(env, 'message', messages);
+      if (tickets.length !== recipients.length) retryNeeded = true;
+      console.info('message_push_submitted', {
+        platform: recipients[0]?.platform ?? 'unknown',
+        recipientCount: recipients.length,
+        acceptedCount: tickets.filter((ticket) => ticket.status === 'ok').length,
+      });
+      for (const [ticketIndex, ticket] of tickets.entries()) {
+        const token = recipients[ticketIndex]?.token;
+        if (!token) continue;
+        recordTicketError(ticketErrors, ticket);
+        if (ticket.status === 'error' && ticket.details?.error === 'DeviceNotRegistered') {
+          await deleteInvalidToken(env, token);
+        } else if (ticket.status !== 'ok') {
+          retryNeeded = true;
+        } else if (ticket.status === 'ok' && ticket.id) {
+          receipts.set(ticket.id, token);
+        }
       }
     }
   }
   logPushErrors('message ticket', ticketErrors);
   await sendReceipts(env, receipts);
+  return !retryNeeded;
 }
 
 export async function sendGroupAvatarPushNotifications(
@@ -352,7 +417,7 @@ export async function sendGroupAvatarPushNotifications(
 
 export async function sendPostActivityPushNotification(
   env: WorkerBindings,
-  input: { recipientId: string; actorId: string; postId: string; kind: 'like' | 'comment' },
+  input: { recipientId: string; actorId: string; postId: string; kind: 'like' | 'comment' | 'share' | 'story_share' },
 ): Promise<void> {
   const recipients = await env.DB.prepare(
     `SELECT token.token, recipient.language, actor.display_name AS actor_name, token.show_preview
@@ -374,8 +439,8 @@ export async function sendPostActivityPushNotification(
   if (!recipients.success) throw new Error('D1 could not find Post activity notification recipients.');
   if (!recipients.results.length) return;
   const copy = {
-    fr: { like: 'a aimé ta publication', comment: 'a commenté ta publication', activity: 'Nouvelle activité sur ton post' },
-    en: { like: 'liked your post', comment: 'commented on your post', activity: 'New activity on your post' },
+    fr: { like: 'a aimé ta publication', comment: 'a commenté ta publication', share: 'a partagé ta publication', story_share: 'a partagé ta publication dans sa story', activity: 'Nouvelle activité sur ton post' },
+    en: { like: 'liked your post', comment: 'commented on your post', share: 'shared your post', story_share: 'shared your post to their story', activity: 'New activity on your post' },
   } as const;
   const ticketErrors = new Map<string, number>();
   for (let index = 0; index < recipients.results.length; index += 100) {
@@ -387,7 +452,7 @@ export async function sendPostActivityPushNotification(
           to: recipient.token,
           title: recipient.actor_name,
           body: recipient.show_preview
-            ? `${recipient.actor_name} ${input.kind === 'like' ? message.like : message.comment}`
+            ? `${recipient.actor_name} ${input.kind === 'like' ? message.like : input.kind === 'comment' ? message.comment : input.kind === 'share' ? message.share : message.story_share}`
             : message.activity,
           sound: null,
           priority: 'normal',

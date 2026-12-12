@@ -57,6 +57,25 @@ function signingFingerprints(value: string | undefined): string[] {
     .map((fingerprint) => fingerprint.match(/.{2}/g)?.join(':') ?? fingerprint);
 }
 
+shareRoutes.get('/.well-known/apple-app-site-association', (context) => {
+  const teamId = (context.env.IOS_TEAM_ID ?? '').trim().replace(/[^A-Z0-9]/gi, '').toUpperCase();
+  if (!teamId) return context.json({ applinks: { apps: [], details: [] } }, 200, { 'Cache-Control': 'no-store' });
+  return context.json(
+    {
+      applinks: {
+        apps: [],
+        details: [{
+          appID: `${teamId}.com.mboa.messenger`,
+          paths: ['/u/*', '/p/*'],
+        }],
+      },
+      webcredentials: { apps: [`${teamId}.com.mboa.messenger`] },
+    },
+    200,
+    { 'Cache-Control': 'public, max-age=3600' },
+  );
+});
+
 shareRoutes.get('/.well-known/assetlinks.json', (context) => {
   const fingerprints = signingFingerprints(context.env.ANDROID_SHA256_CERT_FINGERPRINT);
   return context.json(
@@ -107,6 +126,53 @@ shareRoutes.get('/download/android', (context) => {
       },
     },
   );
+});
+
+shareRoutes.get('/p/:postId', async (context) => {
+  const postId = context.req.param('postId');
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(postId)) {
+    return shareErrorPage('Lien Mboa invalide', 'Vérifie le lien reçu et réessaie.', 404);
+  }
+  const url = new URL(context.req.url);
+  const cacheKey = new Request(`${url.origin}/__mboa_share_cache/p/${encodeURIComponent(postId.toLowerCase())}`);
+  const cache = typeof caches === 'undefined' ? undefined : caches.default;
+  if (cache) {
+    const cached = await cache.match(cacheKey);
+    if (cached) return cached;
+  }
+  const post = await context.env.DB.prepare(
+    `SELECT p.id, p.body, p.caption, p.deleted_at, u.display_name
+     FROM posts AS p JOIN users AS u ON u.id = p.author_id
+     WHERE p.id = ? AND p.deleted_at IS NULL AND u.deleted_at IS NULL LIMIT 1`,
+  ).bind(postId).first<{ id: string; body: string | null; caption: string | null; deleted_at: string | null; display_name: string }>();
+  if (!post) {
+    const notFound = shareErrorPage('Publication introuvable', 'Cette publication n’est plus disponible.', 404);
+    if (cache) context.executionCtx.waitUntil(cache.put(cacheKey, notFound.clone()));
+    return notFound;
+  }
+  const media = await context.env.DB.prepare(
+    `SELECT id, media_type, thumbnail_key
+     FROM post_media WHERE post_id = ? ORDER BY id LIMIT 1`,
+  ).bind(post.id).first<{ id: string; media_type: 'image' | 'video'; thumbnail_key: string | null }>();
+  const title = `${post.display_name} sur Mboa`;
+  const description = (post.body || post.caption || 'Publication partagée sur Mboa').slice(0, 300);
+  const publicUrl = `https://mboamessenger.com/p/${encodeURIComponent(post.id)}`;
+  const appUrl = `mboa://p/${encodeURIComponent(post.id)}`;
+  const imageUrl = media
+    ? `${url.origin}/api/posts/media/${encodeURIComponent(media.id)}${media.thumbnail_key ? '?thumbnail=1' : ''}`
+    : `${url.origin}/mboa-logo.png`;
+  const androidDownloadUrl = context.env.ANDROID_DOWNLOAD_URL || 'https://mboamessenger.com/download/android';
+  const iosStoreUrl = context.env.IOS_APP_STORE_URL ?? '';
+  const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><meta name="description" content="${escapeHtml(description)}"><meta property="og:type" content="article"><meta property="og:title" content="${escapeHtml(title)}"><meta property="og:description" content="${escapeHtml(description)}"><meta property="og:url" content="${escapeHtml(publicUrl)}"><meta property="og:image" content="${escapeHtml(imageUrl)}"><meta name="twitter:card" content="${media ? 'summary_large_image' : 'summary'}"></head><body style="margin:0;background:#f4f7f4;color:#173c29;font:16px system-ui,sans-serif"><main style="max-width:520px;margin:12vh auto;padding:32px;text-align:center;background:#fff;border-radius:24px"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(description)}</p><a id="download" href="${escapeHtml(androidDownloadUrl)}" style="display:inline-flex;min-height:56px;align-items:center;padding:0 24px;border-radius:14px;background:#14532d;color:#fff;text-decoration:none">Ouvrir Mboa</a></main><script>if(!sessionStorage.getItem('mboa-post-open-attempted')){sessionStorage.setItem('mboa-post-open-attempted','1');location.href=${JSON.stringify(appUrl)};}const store=${JSON.stringify(iosStoreUrl)};if(/iPhone|iPad|iPod/i.test(navigator.userAgent)&&store){const button=document.getElementById('download');button.href=store;button.textContent='Télécharger sur l’App Store';}</script></body></html>`;
+  const response = new Response(html, {
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'public, max-age=60',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+  if (cache) context.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
+  return response;
 });
 
 shareRoutes.get('/u/:username', async (context) => {

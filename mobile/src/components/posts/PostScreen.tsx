@@ -1,9 +1,10 @@
 import * as Crypto from 'expo-crypto';
 import * as ImagePicker from 'expo-image-picker';
+import * as Clipboard from 'expo-clipboard';
 import { getThumbnailAsync } from 'expo-video-thumbnails';
 import { Image } from 'expo-image';
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -16,10 +17,11 @@ import {
   TextInput,
   View,
   useWindowDimensions,
+  Share as ReactNativeShare,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import Animated, { useAnimatedStyle, useSharedValue, withSequence, withSpring } from 'react-native-reanimated';
-import { postsApi, conversationApi, type Conversation, type Post, type PostComment } from '../../api/client';
+import { postsApi, storyApi, conversationApi, type Conversation, type Post, type PostComment } from '../../api/client';
 import { SharedVideo } from '../SharedVideo';
 import {
   cacheMedia,
@@ -41,6 +43,7 @@ import {
   removePostOutboxForPosts,
   saveCachedPost,
   saveCachedPostComments,
+  saveStoryPublishOutbox,
   subscribeLocalChanges,
   type PostOutboxItem,
 } from '../../data/localDatabase';
@@ -59,6 +62,9 @@ import { AppIcon } from '../AppIcon';
 import { realtimeSocketManager } from '../../realtime/socketManager';
 import { formatRelativePostDate } from './relativeDate';
 import { useDateTimeRefresh } from '../../lib/useDateTimeRefresh';
+import type { Story } from '../../api/storySyncSchemas';
+import { PostMediaCard, type MediaOrigin } from './PostMediaCard';
+import { PostMediaViewer } from './PostMediaViewer';
 
 type DraftMedia = NonNullable<PostOutboxItem['media']>;
 type FeedPost = Post & { pending?: boolean; uploadFailed?: boolean; uploadError?: string };
@@ -128,8 +134,16 @@ export function PostScreen() {
   const [likedUsers, setLikedUsers] = useState<Array<{ id: string; displayName: string; username: string; avatarUrl: string | null; isVerified: boolean }>>([]);
   const [menuPost, setMenuPost] = useState<FeedPost | null>(null);
   const [sharePost, setSharePost] = useState<FeedPost | null>(null);
+  const [shareMode, setShareMode] = useState<'menu' | 'conversation' | 'comment' | 'story'>('menu');
+  const [shareComment, setShareComment] = useState('');
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
+  const [mediaViewer, setMediaViewer] = useState<{
+    post: FeedPost;
+    index: number;
+    origin: MediaOrigin;
+    videoPositionSeconds?: number;
+  } | null>(null);
 
   const cachePostMedia = useCallback(async (items: Post[]) => {
     for (const post of items) {
@@ -404,6 +418,9 @@ export function PostScreen() {
         updatedAt: item.createdAt,
         likeCount: 0,
         commentCount: 0,
+        shareCount: 0,
+        originalPostId: null,
+        originalPost: null,
         isLiked: false,
         media: storedMedia ? [{
           id: `local-${id}`,
@@ -519,13 +536,9 @@ export function PostScreen() {
   };
 
   const openShare = async (post: FeedPost) => {
-    if (!accessToken || !isOnline) return;
-    try {
-      setConversations(await conversationApi.list(accessToken));
-      setSharePost(post);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('errorTitle'));
-    }
+    setShareComment('');
+    setShareMode('menu');
+    setSharePost(post);
   };
 
   const retryPost = async (postId: string) => {
@@ -591,6 +604,160 @@ export function PostScreen() {
         setPosts((current) => current.map((entry) => entry.id === restored.id ? restored : entry));
       }
     }
+  };
+
+  const publicPostUrl = (postId: string) => `https://mboamessenger.com/p/${encodeURIComponent(postId)}`;
+
+  const shareNow = async (post: FeedPost) => {
+    if (!user?.id) return;
+    const idempotencyKey = Crypto.randomUUID();
+    if (!accessToken || isOnline === false) {
+      await enqueuePostOperation({
+        id: Crypto.randomUUID(),
+        userId: user.id,
+        kind: 'share',
+        postId: post.originalPostId ?? post.id,
+        body: '',
+        idempotencyKey,
+        createdAt: new Date().toISOString(),
+        attempts: 0,
+        nextAttemptAt: 0,
+      });
+      setSharePost(null);
+      Alert.alert(t('title'), t('shareQueued'));
+      return;
+    }
+    try {
+      const repost = await postsApi.share(post.originalPostId ?? post.id, {
+        comment: '',
+        idempotencyKey,
+      }, accessToken);
+      setPosts((current) => [repost, ...current.filter((item) => item.id !== repost.id)]);
+      await saveCachedPost(user.id, repost);
+      setSharePost(null);
+      Alert.alert(t('title'), t('sharedToFeed'));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('errorTitle'));
+    }
+  };
+
+  const shareWithComment = async () => {
+    if (!sharePost || !user?.id) return;
+    const idempotencyKey = Crypto.randomUUID();
+    if (!accessToken || isOnline === false) {
+      await enqueuePostOperation({
+        id: Crypto.randomUUID(),
+        userId: user.id,
+        kind: 'share',
+        postId: sharePost.originalPostId ?? sharePost.id,
+        body: shareComment.trim(),
+        idempotencyKey,
+        createdAt: new Date().toISOString(),
+        attempts: 0,
+        nextAttemptAt: 0,
+      });
+      setSharePost(null);
+      setShareMode('menu');
+      Alert.alert(t('title'), t('shareQueued'));
+      return;
+    }
+    try {
+      const repost = await postsApi.share(sharePost.originalPostId ?? sharePost.id, {
+        comment: shareComment.trim(),
+        idempotencyKey,
+      }, accessToken);
+      setPosts((current) => [repost, ...current.filter((item) => item.id !== repost.id)]);
+      await saveCachedPost(user.id, repost);
+      setSharePost(null);
+      setShareMode('menu');
+      Alert.alert(t('title'), t('sharedToFeed'));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('errorTitle'));
+    }
+  };
+
+  const shareToStory = async () => {
+    if (!sharePost || !user?.id) return;
+    const storyId = Crypto.randomUUID();
+    if (!accessToken || isOnline === false) {
+      const createdAt = new Date().toISOString();
+      const pendingStory: Story = {
+        id: storyId,
+        userId: user.id,
+        displayName: user.displayName,
+        isVerified: Boolean(user.isVerified),
+        avatarUrl: user.avatarUrl ?? null,
+        type: 'text',
+        text: null,
+        caption: shareComment.trim() || null,
+        mediaUrl: null,
+        thumbnailUrl: null,
+        mediaSize: null,
+        width: null,
+        height: null,
+        thumbnailSize: null,
+        backgroundColor: '#155B45',
+        pattern: 'none',
+        font: 'sans',
+        durationSeconds: 5,
+        sharedPostId: sharePost.originalPostId ?? sharePost.id,
+        createdAt,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        viewed: false,
+        viewCount: 0,
+        uploadState: 'queued',
+        idempotencyKey: storyId,
+      };
+      await saveStoryPublishOutbox({
+        id: storyId,
+        userId: user.id,
+        story: pendingStory,
+        caption: shareComment.trim(),
+        idempotencyKey: storyId,
+        status: 'queued',
+        progress: 0,
+        attempts: 0,
+        createdAt,
+      });
+      setSharePost(null);
+      setShareMode('menu');
+      Alert.alert(t('title'), t('storyShareQueued'));
+      return;
+    }
+    try {
+      await storyApi.createSharedPost({
+        postId: sharePost.originalPostId ?? sharePost.id,
+        caption: shareComment.trim(),
+      }, accessToken);
+      setSharePost(null);
+      setShareMode('menu');
+      Alert.alert(t('title'), t('sharedToStory'));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('errorTitle'));
+    }
+  };
+
+  const openConversations = async () => {
+    if (!accessToken) {
+      setError(t('offline'));
+      return;
+    }
+    try {
+      setConversations(await conversationApi.list(accessToken));
+      setShareMode('conversation');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('errorTitle'));
+    }
+  };
+
+  const copyPostLink = async (post: FeedPost) => {
+    await Clipboard.setStringAsync(publicPostUrl(post.originalPostId ?? post.id));
+    setSharePost(null);
+  };
+
+  const shareSystem = async (post: FeedPost) => {
+    const url = publicPostUrl(post.originalPostId ?? post.id);
+    await ReactNativeShare.share({ url, message: url });
   };
 
   const shareToConversation = async (conversation: Conversation) => {
@@ -675,6 +842,10 @@ export function PostScreen() {
       onComments={() => void openComments(item)}
       onShare={() => void openShare(item)}
       onMenu={() => setMenuPost(item)}
+      onOpenMedia={(mediaPost, index, origin, videoPositionSeconds) => {
+        setActiveVideoId(null);
+        setMediaViewer({ post: mediaPost ?? item, index, origin, videoPositionSeconds });
+      }}
       onRetry={() => void retryPost(item.id)}
       onDiscard={() => void discardPost(item.id)}
       uploadProgress={uploadingPostId === item.id ? uploadProgress : null}
@@ -764,6 +935,26 @@ export function PostScreen() {
         </View>
       </Modal>
 
+      {mediaViewer ? (
+        <PostMediaViewer
+          post={mediaViewer.post}
+          media={mediaViewer.post.media}
+          initialIndex={mediaViewer.index}
+          origin={mediaViewer.origin}
+          mediaUris={mediaUris}
+          isOnline={isOnline !== false}
+          accessToken={accessToken}
+          initialVideoPositionSeconds={mediaViewer.videoPositionSeconds}
+          onClose={() => {
+            setMediaViewer(null);
+            setActiveVideoId(mediaViewer.post.id);
+          }}
+          onLike={() => void toggleLike(mediaViewer.post)}
+          onComments={() => void openComments(mediaViewer.post)}
+          onShare={() => void openShare(mediaViewer.post)}
+        />
+      ) : null}
+
       <Modal visible={Boolean(commentsPost)} animationType="slide" transparent onRequestClose={() => setCommentsPost(null)}>
         <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: '#00000066' }}>
           <View style={{ height: '82%', backgroundColor: colors.background, borderTopLeftRadius: radii.lg, borderTopRightRadius: radii.lg, overflow: 'hidden' }}>
@@ -819,10 +1010,70 @@ export function PostScreen() {
 
       <Modal visible={Boolean(sharePost)} animationType="slide" transparent onRequestClose={() => setSharePost(null)}>
         <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: '#00000066' }}>
-          <View style={{ maxHeight: '75%', backgroundColor: colors.background, borderTopLeftRadius: radii.lg, borderTopRightRadius: radii.lg, padding: spacing.md }}>
-            <Text style={{ color: colors.text, fontFamily: 'Inter_700Bold', padding: spacing.md }}>{t('selectConversation')}</Text>
-            <ScrollView>{conversations.length ? conversations.map((conversation) => <Pressable key={conversation.id} accessibilityRole="button" onPress={() => void shareToConversation(conversation)} style={{ minHeight: 56, justifyContent: 'center', borderBottomWidth: 1, borderColor: colors.border }}><Text style={{ color: colors.text }}>{conversation.title}</Text></Pressable>) : <Text style={{ color: colors.mutedText, padding: spacing.lg }}>{t('noConversations')}</Text>}</ScrollView>
-            <Button label={t('cancel')} variant="text" onPress={() => setSharePost(null)} />
+          <View style={{ maxHeight: '82%', backgroundColor: colors.background, borderTopLeftRadius: radii.lg, borderTopRightRadius: radii.lg, padding: spacing.md }}>
+            {shareMode === 'menu' ? (
+              <>
+                <Text style={{ color: colors.text, fontFamily: 'Inter_700Bold', padding: spacing.md }}>{t('share')}</Text>
+                <MenuItem label={t('shareNow')} onPress={() => sharePost && void shareNow(sharePost)} color={colors.text} />
+                <MenuItem label={t('shareWithComment')} onPress={() => setShareMode('comment')} color={colors.text} />
+                <MenuItem label={t('shareToStory')} onPress={() => setShareMode('story')} color={colors.text} />
+                <MenuItem label={t('sendToConversation')} onPress={() => void openConversations()} color={colors.text} />
+                {sharePost ? <MenuItem label={t('copyLink')} onPress={() => void copyPostLink(sharePost)} color={colors.text} /> : null}
+                {sharePost ? <MenuItem label={t('shareSystem')} onPress={() => void shareSystem(sharePost)} color={colors.text} /> : null}
+                <MenuItem label={t('cancel')} onPress={() => setSharePost(null)} color={colors.text} />
+              </>
+            ) : shareMode === 'conversation' ? (
+              <>
+                <Text style={{ color: colors.text, fontFamily: 'Inter_700Bold', padding: spacing.md }}>{t('selectConversation')}</Text>
+                <ScrollView>{conversations.length ? conversations.map((conversation) => <Pressable key={conversation.id} accessibilityRole="button" onPress={() => void shareToConversation(conversation)} style={{ minHeight: 56, justifyContent: 'center', borderBottomWidth: 1, borderColor: colors.border }}><Text style={{ color: colors.text }}>{conversation.title}</Text></Pressable>) : <Text style={{ color: colors.mutedText, padding: spacing.lg }}>{t('noConversations')}</Text>}</ScrollView>
+                <Button label={t('cancel')} variant="text" onPress={() => setShareMode('menu')} />
+              </>
+            ) : shareMode === 'comment' ? (
+              <>
+                <Text style={{ color: colors.text, fontFamily: 'Inter_700Bold', padding: spacing.md }}>{t('shareWithComment')}</Text>
+                {sharePost?.originalPost ?? sharePost ? (
+                  <View style={{ maxHeight: 260, opacity: 1, borderWidth: 1, borderColor: colors.border, borderRadius: radii.md, overflow: 'hidden' }}>
+                    <PostCard
+                      post={(sharePost.originalPost as FeedPost | null) ?? sharePost}
+                      locale={i18n.language}
+                      mediaUris={mediaUris}
+                      activeVideoId={null}
+                      onLike={() => undefined}
+                      onLikes={() => undefined}
+                      onComments={() => undefined}
+                      onShare={() => undefined}
+                      onMenu={() => undefined}
+                      onOpenMedia={() => undefined}
+                      onRetry={() => undefined}
+                      onDiscard={() => undefined}
+                      uploadProgress={null}
+                      failedOperations={[]}
+                      onRetryOperation={() => undefined}
+                      onDiscardOperation={() => undefined}
+                      t={t}
+                    />
+                  </View>
+                ) : null}
+                <TextInput value={shareComment} onChangeText={setShareComment} multiline maxLength={5000} placeholder={t('shareCommentPlaceholder')} placeholderTextColor={colors.mutedText} style={{ minHeight: 96, marginTop: spacing.sm, padding: spacing.md, color: colors.text, backgroundColor: colors.surface, borderRadius: radii.md }} />
+                <ChatKeyboardStickyView offset={{ closed: spacing.md, opened: 0 }}>
+                  <View style={{ flexDirection: 'row', gap: spacing.sm, paddingTop: spacing.md }}>
+                    <Button label={t('cancel')} variant="outline" onPress={() => setShareMode('menu')} />
+                    <View style={{ flex: 1 }}><Button label={t('publish')} onPress={() => void shareWithComment()} /></View>
+                  </View>
+                </ChatKeyboardStickyView>
+              </>
+            ) : (
+              <>
+                <Text style={{ color: colors.text, fontFamily: 'Inter_700Bold', padding: spacing.md }}>{t('shareToStory')}</Text>
+                <TextInput value={shareComment} onChangeText={setShareComment} maxLength={300} placeholder={t('storyCaptionPlaceholder')} placeholderTextColor={colors.mutedText} style={{ minHeight: 48, padding: spacing.md, color: colors.text, backgroundColor: colors.surface, borderRadius: radii.md }} />
+                <ChatKeyboardStickyView offset={{ closed: spacing.md, opened: 0 }}>
+                  <View style={{ flexDirection: 'row', gap: spacing.sm, paddingTop: spacing.md }}>
+                    <Button label={t('cancel')} variant="outline" onPress={() => setShareMode('menu')} />
+                    <View style={{ flex: 1 }}><Button label={t('publish')} onPress={() => void shareToStory()} /></View>
+                  </View>
+                </ChatKeyboardStickyView>
+              </>
+            )}
           </View>
         </View>
       </Modal>
@@ -849,11 +1100,12 @@ function confirm(message: string): Promise<boolean> {
   ], { cancelable: true, onDismiss: () => resolve(false) }));
 }
 
-function PostCard({
-  post, locale, mediaUris, activeVideoId, onLike, onLikes, onComments, onShare, onMenu, onRetry, onDiscard, uploadProgress, failedOperations, onRetryOperation, onDiscardOperation, t,
+const PostCard = memo(function PostCard({
+  post, locale, mediaUris, activeVideoId, onLike, onLikes, onComments, onShare, onMenu, onOpenMedia, onRetry, onDiscard, uploadProgress, failedOperations, onRetryOperation, onDiscardOperation, t,
 }: {
   post: FeedPost; locale: string; mediaUris: Record<string, string>; activeVideoId: string | null;
   onLike: () => void; onLikes: () => void; onComments: () => void; onShare: () => void; onMenu: () => void;
+  onOpenMedia: (post: FeedPost | null, index: number, origin: MediaOrigin, videoPositionSeconds?: number) => void;
   onRetry: () => void; onDiscard: () => void;
   uploadProgress: number | null;
   failedOperations: PostOutboxItem[];
@@ -864,22 +1116,8 @@ function PostCard({
   const { colors } = useTheme();
   const likeScale = useSharedValue(1);
   const animatedLikeStyle = useAnimatedStyle(() => ({ transform: [{ scale: likeScale.value }] }));
-  const [imageLoading, setImageLoading] = useState(true);
-  const [imageFailed, setImageFailed] = useState(false);
-  const [imageRetry, setImageRetry] = useState(0);
-  const media = post.media[0];
-  const key = media ? `post:${post.id}:${media.id}` : '';
-  const mediaUri = media
-    ? mediaUris[key] ?? (media.url.startsWith('mboa-image:') || media.url.startsWith('mboa-video:') ? '' : media.url)
-    : '';
-  const thumbnailUri = media
-    ? mediaUris[`${key}:thumb`] ?? (media.thumbnailUrl?.startsWith('mboa-image:') ? '' : media.thumbnailUrl ?? '')
-    : '';
   const isOwner = post.pending;
-  useEffect(() => {
-    setImageLoading(true);
-    setImageFailed(false);
-  }, [media?.id, mediaUri]);
+  const originalPost = post.originalPost as FeedPost | null;
   return (
     <View style={{ width: '100%', maxWidth: 700, alignSelf: 'center', backgroundColor: colors.surface, marginBottom: spacing.md, borderRadius: radii.md, overflow: 'hidden' }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md }}>
@@ -890,47 +1128,67 @@ function PostCard({
         </View>
         <Pressable accessibilityRole="button" accessibilityLabel={t('postMenu')} onPress={onMenu} style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}><AppIcon name="dotsHorizontal" size={22} color={colors.mutedText} /></Pressable>
       </View>
+      {post.originalPostId ? (
+        <Text style={{ color: colors.mutedText, paddingHorizontal: spacing.md, paddingBottom: spacing.sm, fontSize: typography.caption }}>
+          {post.displayName} {t('sharedBy')}
+        </Text>
+      ) : null}
       {post.body ? <Text style={{ color: colors.text, paddingHorizontal: spacing.md, paddingBottom: spacing.md, lineHeight: 22 }}>{post.body}</Text> : null}
       {post.caption ? <Text style={{ color: colors.secondaryText, paddingHorizontal: spacing.md, paddingBottom: spacing.md, fontStyle: 'italic' }}>{post.caption}</Text> : null}
-      {media ? media.type === 'image' ? (
-        <View style={{ width: '100%', aspectRatio: media.width / media.height, backgroundColor: colors.raised, justifyContent: 'center' }}>
-          {mediaUri ? (
-            <Image
-              key={`${media.id}:${imageRetry}`}
-              source={{ uri: mediaUri }}
-              style={{ width: '100%', height: '100%', opacity: imageLoading || imageFailed ? 0 : 1 }}
-              contentFit="contain"
-              cachePolicy="memory-disk"
-              accessibilityLabel={post.caption ?? post.body ?? t('title')}
-              onLoad={() => { setImageLoading(false); setImageFailed(false); }}
-              onLoadStart={() => setImageLoading(true)}
-              onError={() => { setImageLoading(false); setImageFailed(true); }}
-            />
-          ) : null}
-          {imageLoading ? <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={colors.primary} /></View> : null}
-          {imageFailed ? (
-            <View accessibilityRole="alert" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center', gap: spacing.sm }}>
-              <Text style={{ color: colors.text }}>Impossible de charger ce média.</Text>
-              <Pressable accessibilityRole="button" onPress={() => { setImageFailed(false); setImageLoading(true); setImageRetry((value) => value + 1); }} style={{ minHeight: 48, justifyContent: 'center', paddingHorizontal: spacing.md }}>
-                <Text style={{ color: colors.primary, textDecorationLine: 'underline' }}>Réessayer</Text>
-              </Pressable>
+      {post.originalPostId ? (
+        originalPost ? (
+          <View style={{ marginHorizontal: spacing.md, marginBottom: spacing.md, borderWidth: 1, borderColor: colors.border, borderRadius: radii.md, overflow: 'hidden' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.sm }}>
+              <Avatar name={originalPost.displayName} initials={originalPost.displayName.slice(0, 1)} size={38} source={originalPost.avatarUrl ? { uri: originalPost.avatarUrl } : undefined} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.text, fontFamily: 'Inter_700Bold' }}>{originalPost.displayName}</Text>
+                <Text style={{ color: colors.mutedText, fontSize: typography.caption }}>{formatRelativePostDate(originalPost.createdAt, locale)}</Text>
+              </View>
             </View>
-          ) : null}
-        </View>
-      ) : mediaUri ? (
-        <PostVideo uri={mediaUri} thumbnailUri={thumbnailUri} active={activeVideoId === post.id} aspectRatio={media.width / media.height} />
+            {originalPost.body ? <Text style={{ color: colors.text, paddingHorizontal: spacing.sm, paddingBottom: spacing.sm }}>{originalPost.body}</Text> : null}
+            <PostMediaCard
+              postId={originalPost.id}
+              media={originalPost.media}
+              mediaUris={mediaUris}
+              activeVideoId={activeVideoId}
+              authorName={originalPost.displayName}
+              authorAvatarUrl={originalPost.avatarUrl}
+              caption={originalPost.caption}
+              body={originalPost.body}
+              likeCount={originalPost.likeCount}
+              commentCount={originalPost.commentCount}
+              isLiked={originalPost.isLiked}
+              onOpen={(index, origin, position) => onOpenMedia(originalPost, index, origin, position)}
+            />
+          </View>
+        ) : (
+          <View style={{ marginHorizontal: spacing.md, marginBottom: spacing.md, minHeight: 72, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.border, borderRadius: radii.md }}>
+            <Text style={{ color: colors.mutedText }}>{t('originalUnavailable')}</Text>
+          </View>
+        )
       ) : (
-        <View style={{ width: '100%', aspectRatio: media.width / media.height, backgroundColor: colors.raised, alignItems: 'center', justifyContent: 'center' }}>
-          {thumbnailUri ? <Image source={{ uri: thumbnailUri }} style={{ width: '100%', height: '100%' }} contentFit="contain" /> : <ActivityIndicator color={colors.primary} />}
-        </View>
-      ) : null}
+        <PostMediaCard
+        postId={post.id}
+        media={post.media}
+        mediaUris={mediaUris}
+        activeVideoId={activeVideoId}
+        authorName={post.displayName}
+        authorAvatarUrl={post.avatarUrl}
+        caption={post.caption}
+        body={post.body}
+        likeCount={post.likeCount}
+        commentCount={post.commentCount}
+        isLiked={post.isLiked}
+        onOpen={(index, origin, position) => onOpenMedia(null, index, origin, position)}
+        />
+      )}
       <View style={{ flexDirection: 'row', alignItems: 'center', borderTopWidth: 1, borderColor: colors.border, paddingHorizontal: spacing.xs }}>
         <Pressable accessibilityRole="button" accessibilityLabel={post.isLiked ? t('unlike') : t('like')} accessibilityState={{ selected: post.isLiked }} onPress={() => { likeScale.value = withSequence(withSpring(1.35), withSpring(1)); onLike(); }} style={{ minHeight: 52, flex: 1, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: spacing.xs }}>
           <Animated.View style={animatedLikeStyle}><AppIcon name={post.isLiked ? 'heartFilled' : 'heart'} size={20} color={post.isLiked ? colors.danger : colors.mutedText} /></Animated.View><Text style={{ color: post.isLiked ? colors.danger : colors.mutedText }}>{t('like')}</Text>
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={`${t('likesTitle')}, ${post.likeCount}`} onPress={onLikes} style={{ minHeight: 52, minWidth: 44, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: colors.mutedText }}>{post.likeCount}</Text></Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={`${t('comment')}, ${post.commentCount}`} onPress={onComments} style={{ minHeight: 52, flex: 1, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: spacing.xs }}><AppIcon name="chat" size={20} color={colors.mutedText} /><Text style={{ color: colors.mutedText }}>{post.commentCount}</Text></Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('share')} onPress={onShare} style={{ minHeight: 52, flex: 1, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: spacing.xs }}><AppIcon name="share" size={20} color={colors.mutedText} /><Text style={{ color: colors.mutedText }}>{t('share')}</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={`${t('share')}, ${post.shareCount ?? 0}`} onPress={onShare} style={{ minHeight: 52, flex: 1, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: spacing.xs }}><AppIcon name="share" size={20} color={colors.mutedText} /><Text style={{ color: colors.mutedText }}>{post.shareCount ?? 0}</Text></Pressable>
       </View>
       {isOwner ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.md }}>
@@ -949,7 +1207,7 @@ function PostCard({
       ))}
     </View>
   );
-}
+});
 
 function PostVideo({ uri, thumbnailUri, active, aspectRatio }: { uri: string; thumbnailUri: string; active: boolean; aspectRatio: number }) {
   return (

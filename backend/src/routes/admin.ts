@@ -5,11 +5,11 @@ import { ApiError } from '../errors';
 import {
   invalidateUserContactCache,
   reserveConversationMessageSequence,
+  scheduleMessageDeliveryPush,
 } from '../lib/realtime-cache';
 import { signStatusMedia } from '../lib/status-signature';
 import { signMediaUrl } from '../lib/media-signature';
 import { requireAuthentication } from './auth';
-import { sendMessagePushNotifications } from '../lib/push-notifications';
 import { revokeUserWebSockets } from '../lib/session';
 
 const adminRoutes = new Hono<{ Bindings: WorkerBindings; Variables: AuthVariables }>();
@@ -195,9 +195,11 @@ async function broadcastMessage(
     }),
   }));
   if (!eventResponse.ok) throw new ApiError(500, 'MESSAGE_DELIVERY_FAILED', 'La discussion a été créée, mais le message n’a pas pu être distribué en direct.');
-  context.executionCtx.waitUntil(sendMessagePushNotifications(context.env, {
+  context.executionCtx.waitUntil(scheduleMessageDeliveryPush(context.env, {
     conversationId: message.conversationId,
+    messageId: message.messageId,
     senderId,
+    sequence: message.seq,
     type: 'text',
     text,
   }).catch((error: unknown) => {
@@ -438,11 +440,15 @@ adminRoutes.post('/direct/:userId', async (context) => {
     }),
   }));
   if (!eventResponse.ok) throw new ApiError(500, 'MESSAGE_DELIVERY_FAILED', 'Le message est enregistré mais sa distribution en direct a échoué.');
-  context.executionCtx.waitUntil(sendMessagePushNotifications(context.env, {
+  context.executionCtx.waitUntil(scheduleMessageDeliveryPush(context.env, {
     conversationId: message.conversationId,
+    messageId: message.messageId,
     senderId: context.get('authUserId'),
+    sequence: message.seq,
     type: 'text',
     text: input.text,
+  }).catch((error: unknown) => {
+    console.error('Official/admin message push could not be queued.', error);
   }));
   return context.json({ data: { conversationId: message.conversationId, messageId: message.messageId } }, 201);
 });

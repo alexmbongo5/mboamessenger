@@ -251,6 +251,9 @@ const postSchema = z.object({
   updatedAt: z.string(),
   likeCount: z.number().int().nonnegative(),
   commentCount: z.number().int().nonnegative(),
+  shareCount: z.number().int().nonnegative().default(0),
+  originalPostId: z.string().nullable().default(null),
+  originalPost: z.unknown().nullable().default(null),
   isLiked: z.boolean(),
   media: z.array(postMediaSchema),
 });
@@ -320,6 +323,7 @@ const pendingDocumentSchema = z.object({
 });
 const messageSchema = z.object({
   id: z.string().min(1),
+  clientMessageId: z.string().uuid().optional(),
   conversationId: z.string().min(1),
   seq: z.number().int().nonnegative().optional(),
   senderId: z.string().min(1),
@@ -449,7 +453,7 @@ const socketEventPayloadSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('message_ack'),
     data: z.object({
-      clientMessageId: z.string().uuid(),
+      clientMessageId: z.string().uuid().optional(),
       message: messageSchema,
       serverReceivedAt: z.number().int().nonnegative(),
       acknowledgedAt: z.number().int().nonnegative(),
@@ -467,10 +471,20 @@ const socketEventPayloadSchema = z.discriminatedUnion('type', [
     }),
   }),
   z.object({
+    type: z.literal('message_status'),
+    data: z.object({
+      conversationId: z.string().min(1),
+      messageId: z.string().min(1),
+      clientMessageId: z.string().uuid(),
+      status: z.literal('failed'),
+    }),
+  }),
+  z.object({
     type: z.literal('error'),
     data: z.object({
       code: z.string().min(1),
       message: z.string().min(1),
+      clientMessageId: z.string().uuid().optional(),
     }),
   }),
   z.object({
@@ -497,6 +511,7 @@ const socketEventPayloadSchema = z.discriminatedUnion('type', [
       userId: z.string(),
       throughMessageId: z.string(),
       status: z.enum(['delivered', 'read']),
+      source: z.enum(['websocket', 'resync']).optional(),
       deliveredSeq: z.number().int().nonnegative().optional(),
       readSeq: z.number().int().nonnegative().optional(),
     }),
@@ -579,7 +594,7 @@ const socketEventPayloadSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('ready'),
     data: z.object({
-      protocolVersion: z.literal(2),
+      protocolVersion: z.literal(2).optional(),
       lastSequence: z.number().int().nonnegative().safe(),
       serverTime: z.number().int().nonnegative().safe().optional(),
     }),
@@ -587,7 +602,7 @@ const socketEventPayloadSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('resync_required'),
     data: z.object({
-      protocolVersion: z.literal(2),
+      protocolVersion: z.literal(2).optional(),
       lastSequence: z.number().int().nonnegative().safe(),
       serverTime: z.number().int().nonnegative().safe().optional(),
     }),
@@ -598,7 +613,7 @@ const socketEventPayloadSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('pong'),
-    data: z.object({ protocolVersion: z.literal(2) }),
+    data: z.object({ protocolVersion: z.literal(2).optional() }),
   }),
 ]);
 const socketEventSchema = socketEventPayloadSchema.and(z.object({
@@ -841,7 +856,16 @@ export function getApiErrorMessage(error: unknown, operation: string): string {
 
 export function parseConversationSocketEvent(value: unknown): ConversationSocketEvent | null {
   const result = socketEventSchema.safeParse(value);
-  return result.success ? result.data : null;
+  if (!result.success) return null;
+  if (result.data.type !== 'message_ack') return result.data;
+
+  const clientMessageId = result.data.data.clientMessageId
+    ?? result.data.data.message.clientMessageId;
+  if (!clientMessageId) return null;
+  return {
+    ...result.data,
+    data: { ...result.data.data, clientMessageId },
+  };
 }
 
 function getApiBaseUrl(): string {
@@ -2016,6 +2040,14 @@ export const postsApi = {
     return request('/api/posts', postOneSchema, { method: 'POST', body: input, accessToken });
   },
 
+  async share(postId: string, input: { comment: string; idempotencyKey: string }, accessToken: string) {
+    return request(`/api/posts/${encodeURIComponent(postId)}/share`, postOneSchema, {
+      method: 'POST',
+      body: input,
+      accessToken,
+    }).then((result) => result.post);
+  },
+
   async like(postId: string, liked: boolean, accessToken: string) {
     return request(`/api/posts/${encodeURIComponent(postId)}/like`, z.object({
       data: z.object({ liked: z.boolean(), likeCount: z.number().int().nonnegative() }),
@@ -2060,6 +2092,7 @@ export const conversationApi = {
     accessToken: string,
     deviceId: string,
     conversationId?: string,
+    signal?: AbortSignal,
   ): Promise<{ ticket: string; expiresAt: number }> {
     return request('/api/conversations/socket-ticket', z.object({
       data: z.object({
@@ -2071,6 +2104,7 @@ export const conversationApi = {
       method: 'POST',
       body: { deviceId, ...(conversationId ? { conversationId } : {}) },
       accessToken,
+      signal,
     });
   },
 
@@ -3204,12 +3238,13 @@ export const conversationApi = {
 export const pushApi = {
   async register(
     token: string,
+    platform: 'android' | 'ios',
     preferences: { showPreview: boolean; sound: boolean; vibration: boolean },
     accessToken: string,
   ) {
     return request('/api/push/register', z.object({
       data: z.object({ registered: z.literal(true) }),
-    }), { method: 'POST', body: { token, ...preferences }, accessToken });
+    }), { method: 'POST', body: { token, platform, ...preferences }, accessToken });
   },
 
   async unregister(token: string, accessToken: string) {
@@ -3278,6 +3313,27 @@ export const storyApi = {
         memberIds: z.array(z.string()),
       }),
     }), { method: 'PATCH', body: input, accessToken });
+  },
+
+  async createSharedPost(
+    input: { postId: string; caption?: string; backgroundColor?: string },
+    accessToken: string,
+  ): Promise<Story> {
+    const storyId = Crypto.randomUUID();
+    const response = await request('/api/stories', z.object({
+      data: z.object({ story: storySchema }),
+    }), {
+      method: 'POST',
+      body: {
+        type: 'post',
+        postId: input.postId,
+        caption: input.caption ?? '',
+        backgroundColor: input.backgroundColor ?? '#155B45',
+        storyId,
+      },
+      accessToken,
+    });
+    return response.story;
   },
 
   async createText(
@@ -3540,8 +3596,9 @@ export async function openConversationSocket(
   conversationId: string,
   accessToken: string,
   deviceId: string,
+  signal?: AbortSignal,
 ): Promise<WebSocket> {
-  const { ticket } = await conversationApi.createSocketTicket(accessToken, deviceId, conversationId);
+  const { ticket } = await conversationApi.createSocketTicket(accessToken, deviceId, conversationId, signal);
   const url = new URL(
     `${getApiBaseUrl()}/api/conversations/${encodeURIComponent(conversationId)}/socket`,
   );
@@ -3549,8 +3606,12 @@ export async function openConversationSocket(
   return new WebSocket(url.toString(), ['mboa', 'mboa.v2', `mboa.ticket.${ticket}`]);
 }
 
-export async function openInboxSocket(accessToken: string, deviceId: string): Promise<WebSocket> {
-  const { ticket } = await conversationApi.createSocketTicket(accessToken, deviceId);
+export async function openInboxSocket(
+  accessToken: string,
+  deviceId: string,
+  signal?: AbortSignal,
+): Promise<WebSocket> {
+  const { ticket } = await conversationApi.createSocketTicket(accessToken, deviceId, undefined, signal);
   const url = new URL(`${getApiBaseUrl()}/api/conversations/socket`);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   return new WebSocket(url.toString(), ['mboa', 'mboa.v2', `mboa.ticket.${ticket}`]);

@@ -24,8 +24,10 @@ import { palette } from '../src/theme/tokens';
 import { applyLanguagePreference } from '../src/i18n';
 import { ApiClientError, authApi, reportUnexpectedClientError } from '../src/api/client';
 import { COOKIE_SESSION_ACCESS_TOKEN, useAuthStore } from '../src/store/auth';
-import { parseSharedAccountUrl } from '../src/share/accountLinks';
+import { parseSharedAccountUrl, parseSharedPostUrl } from '../src/share/accountLinks';
 import { getPendingAccountLink, savePendingAccountLink } from '../src/share/pendingAccountLink';
+import { getPendingPostLink, savePendingPostLink } from '../src/share/pendingPostLink';
+import '../src/notifications/backgroundDeliveryTask';
 
 if (Platform.OS !== 'web') {
   void SplashScreen.preventAutoHideAsync().catch((error: unknown) => {
@@ -48,6 +50,21 @@ function AppNavigator() {
   useEffect(() => {
     let active = true;
     const handleUrl = async (url: string) => {
+      const postId = parseSharedPostUrl(url);
+      if (postId) {
+        try {
+          const state = useAuthStore.getState();
+          if (!state.hydrated || !state.accessToken) {
+            await savePendingPostLink(postId);
+            if (active && state.hydrated) router.replace('/(auth)/login');
+            return;
+          }
+          router.replace({ pathname: '/p/[id]', params: { id: postId } } as never);
+        } catch (error) {
+          console.error('Impossible de conserver le lien de publication reçu.', error);
+        }
+        return;
+      }
       const username = parseSharedAccountUrl(url);
       if (!username) return;
       const last = lastDeepLinkRef.current;
@@ -86,6 +103,16 @@ function AppNavigator() {
   useEffect(() => {
     if (!hydrated) return;
     let active = true;
+    void getPendingPostLink()
+      .then((postId) => {
+        if (!active || !postId) return;
+        router.replace(accessToken
+          ? ({ pathname: '/p/[id]', params: { id: postId } } as never)
+          : '/(auth)/login');
+      })
+      .catch((error: unknown) => {
+        console.error('Impossible de reprendre le lien de publication reçu.', error);
+      });
     void getPendingAccountLink()
       .then((username) => {
         if (!active || !username) return;
@@ -164,6 +191,7 @@ function AppNavigator() {
         <Stack.Screen name="index" />
         <Stack.Screen name="welcome" />
         <Stack.Screen name="u/[username]" />
+        <Stack.Screen name="p/[id]" />
         <Stack.Screen name="(auth)" />
         <Stack.Screen name="(app)" />
       </Stack>

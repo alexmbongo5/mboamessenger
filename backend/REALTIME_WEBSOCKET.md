@@ -16,15 +16,18 @@ Rollback is Worker-only: the new D1 table is additive and can remain in place wh
 Run these commands from `backend/`:
 
 ```powershell
-npx wrangler d1 migrations apply mboa-messenger-db --local
+npm run db:migrate:local
 npm run dev
-npx wrangler tail mboa-messenger-api
+npx wrangler tail mboa-messenger-api --format pretty
 ```
 
-The local D1 migration creates the ticket table needed by V2. Do not apply it remotely until the release is approved. The production migration command is:
+Filter the tail output for `websocket_auth_timing`, `message_send_timing`, `message_background_timing`, `message_d1_timing`, and `message_push_timing`. The auth record measures the one-time WebSocket ticket/session checks; the send record includes the Durable Object receive/ack timestamps and durable-storage write time; the D1 record separates block checks, idempotency reads, message/conversation/suppression writes, and recipient-state reads; the background record separates policy/D1 work from delivery, and the push record measures push completion. `message_send_client_timing` in the mobile console includes t0, t1, t4 and the server interval, while the component logs t5 after the React commit. Device-side and server-side clocks are different: use client monotonic intervals (`appToSocketMs`, `clientRoundTripMs`, `appToBubbleMs`) for percentiles, not a subtraction across clocks.
+
+The outbox and sequencing tables are SQLite storage local to the already-declared `ConversationHub` class; their `CREATE TABLE IF NOT EXISTS` definitions run in the constructor, so this change adds neither a D1 migration nor a new Durable Object class migration. The existing `v1` `new_sqlite_classes = ["ConversationHub"]` declaration remains correct. Apply the local/remote D1 migrations only when the target has pending migrations (the migration command applies every pending file, not just WebSocket-related changes). Production commands, when the release tree is approved, are:
 
 ```powershell
-npx wrangler d1 migrations apply mboa-messenger-db --remote
+npm run db:migrate:remote
+npx wrangler deploy
 ```
 
 To observe hibernation locally, connect a client, leave it idle, and send another event after the idle interval. Add a temporary `console.info` in the `ConversationHub` constructor during this local test if constructor re-entry must be visible; remove that instrumentation before deployment. `wrangler tail` only displays application logs and does not itself report hibernation transitions.
@@ -32,10 +35,27 @@ To observe hibernation locally, connect a client, leave it idle, and send anothe
 ## Protocol and recovery
 
 - V2 starts with `hello` containing protocol version, device ID, and the last persisted cursor for the inbox Durable Object.
+- Plain-text `send_message` frames are validated and idempotently inserted into the sender inbox Durable Object's SQLite outbox. The server returns `message_ack` only after that durable insert and alarm scheduling; its message has a server ID and timestamp but no `seq`.
+- After the acknowledgement is sent, the inbox Durable Object forwards the outbox row to the conversation Durable Object. That object applies participant/block rules, assigns the definitive conversation sequence, and retries D1 persistence and delivery from its alarm-backed outbox. Its later durable `message` event carries the definitive `seq`. A deferred rejection is reported as `message_status: failed` without identifying the underlying rule.
+- New inbox Durable Objects are requested with the `afr` location hint. Cloudflare applies a location hint only when creating an object; it does not relocate existing objects, guarantee a specific city, or change the D1 primary's location.
+- The mobile client renders the optimistic bubble before local queue persistence, attempts plain text on the already-open inbox WebSocket immediately, and only wakes the general sync loop if the socket path is unavailable. WebSocket acknowledgements are handled ahead of unrelated serialized event handlers. A missing acknowledgement times out the socket and lets the durable local queue use the existing fallback/retry path.
 - Durable event rows are written to the object's SQLite storage before fan-out. Events carry an ID and object-local sequence; the client persists the cursor separately from its D1 `/sync` cursor and acknowledges delivered events.
 - If the object's retained event window cannot satisfy a cursor, `resync_required` triggers one paginated `/sync` recovery before the live stream resumes.
 - Presence and typing are transient. Messages, receipts, group changes, reactions, and other durable events use the event journal. The event journal retains the latest 10,000 sequences and prunes old rows as new events arrive.
-- `ping`/`pong` uses `setWebSocketAutoResponse`; an idle ping response does not wake the Durable Object. The client closes sockets in the background and reconnects in the foreground or when network connectivity returns.
+- On an incoming message, the single inbox connection queues a `receipt` frame before waiting for local message persistence or screen rendering. The durable receipt cursor is also restored through paginated `/sync` after a gap or reconnect.
+- `ping`/`pong` uses `setWebSocketAutoResponse`; an idle ping response does not wake the Durable Object. The client does not intentionally close a connected socket when backgrounded; it stops heartbeats and reconnects when the app or network resumes. The mobile OS may still suspend or terminate the process.
+
+## Delivered receipts and push fallback
+
+The sender's second grey check is driven by a recipient-device receipt, not by a push ticket. After 2.5 seconds, the conversation Durable Object queues a push only for recipients whose local delivered cursor has not advanced. Android messages are high-priority, data-only pushes; the Expo Task Manager task posts the signed receipt and then schedules a local notification. iOS messages are visible pushes with `mutableContent`; the `notification-service` extension posts the same receipt before displaying the notification. A WebSocket receipt wins if it arrives first. All paths are idempotent.
+
+`POST /api/receipts/delivered` accepts `{ token, channel }`, where channel is `android_data`, `ios_extension`, or `ios_silent`. The HMAC-SHA256 token binds the conversation, message, recipient and sequence, contains a millisecond issue timestamp for push-to-receipt telemetry, expires after seven days, and is verified before routing to the conversation Durable Object. The Durable Object checks its cached recipient/block state and cached message record; receipt acceptance does not read D1. Cursor writes are coalesced and persisted to D1 by the Durable Object alarm. Expo submission failures are retained in the alarm-backed push queue and retried.
+
+Before deploying, configure a private `DELIVERY_RECEIPT_SECRET` of at least 32 characters with `npx wrangler secret put DELIVERY_RECEIPT_SECRET` from `backend/`, then apply pending D1 migrations in the intended environment. Migration `0042_push_token_platform.sql` records the token platform; existing installations must apply it before the new Worker version. Use `npm run db:migrate:local` for local D1 and `npm run db:migrate:remote` only for an approved production release. The existing `v1` Durable Object class declaration is sufficient; the receipt queue/cursors are tables in the already-migrated SQLite-backed class.
+
+The iOS extension requires an Apple Developer team and APNs credentials; the target identifier is `com.mboa.messenger.notification-service`. Add the Apple Team ID as `ios.appleTeamId` in `mobile/app.json` (it is not present in the current repository config), then generate the iOS project with `npx expo prebuild -p ios` on macOS and build with `eas build --profile production --platform ios`. For Android use `eas build --profile production-apk --platform android` or `eas build --profile production-aab --platform android`. Firebase FCM v1 credentials and Apple APNs credentials must be configured in EAS before those builds can receive remote pushes. Expo Go is not sufficient.
+
+Push delivery is best-effort, not an SLA: Android force-stop, Doze, vendor battery policies, FCM priority downgrades, iOS force-quit, APNs delays, and missing network can prevent background execution. On the next foreground/reconnect, `/sync` is the recovery path. Device verification is required to measure delivery rates and latency; unit tests do not establish closed-app delivery.
 
 ## Verification
 
@@ -65,6 +85,7 @@ Test the migration and compatibility sequence with:
 7. Remove a connected participant and confirm the conversation socket closes immediately.
 8. Send 1,000 messages in succession and verify order, acknowledgements, and the offline outbox.
 9. Inspect browser/device network traffic: no periodic HTTP refresh should occur; `/sync` is used only for recovery or normal network-resume synchronization.
+10. Compare at least 50 sends per device/network profile using the `message_send_client_timing` logs; record median/p95 of `appToBubbleMs`, plus the server log's durable-write duration. Confirm D1 reads are absent before `message_ack`; D1 writes are expected later because the deferred persistence is intentional.
 
 ## Cloudflare limits and cost notes
 

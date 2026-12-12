@@ -32,6 +32,9 @@ export type SharedVideoProps = {
   onPlaybackError?: () => void;
   onFirstFrameRender?: () => void;
   onRetry?: () => void;
+  onPress?: () => void;
+  onPositionChange?: (positionSeconds: number) => void;
+  initialPositionSeconds?: number;
 };
 
 export function SharedVideo(props: SharedVideoProps) {
@@ -71,6 +74,9 @@ function SharedVideoContent({
   onPlaybackError,
   onFirstFrameRender,
   onRetry,
+  onPress,
+  onPositionChange,
+  initialPositionSeconds,
 }: SharedVideoProps) {
   const [ready, setReady] = useState(false);
   const [frameRendered, setFrameRendered] = useState(false);
@@ -125,6 +131,7 @@ function SharedVideoContent({
   });
   useEventListener(player, 'timeUpdate', ({ currentTime }) => {
     try {
+      onPositionChange?.(currentTime);
       const duration = player.duration > 0 ? player.duration : durationFallbackSeconds;
       if (duration && Number.isFinite(duration) && duration > 0) {
         onProgressChange?.(Math.min(1, currentTime / duration));
@@ -229,6 +236,9 @@ function SharedVideoContent({
         if (!cancelled) {
           try {
             setReady(player.status === 'readyToPlay');
+            if (initialPositionSeconds && initialPositionSeconds > 0) {
+              player.currentTime = initialPositionSeconds;
+            }
           } catch (error) {
             reportPlayerError(error, 'status-read');
           }
@@ -276,48 +286,7 @@ function SharedVideoContent({
 
   const handlePostPress = () => {
     if (!active || failed) return;
-    if (!postSoundEnabled) {
-      setPostSoundEnabled(true);
-      setPostPaused(false);
-      void setAudioModeAsync({
-        allowsRecording: false,
-        playsInSilentMode: true,
-        interruptionMode: 'doNotMix',
-      }).catch((error: unknown) => {
-        reportUnexpectedClientError(error, 'shared-video-audio-mode');
-      });
-      try {
-        player.muted = false;
-        if (ready && !player.playing) {
-          claimVideoPlayback(
-            playbackOwner,
-            () => player.pause(),
-            (error) => reportUnexpectedClientError(error, 'shared-video-coordinator-pause'),
-          );
-          player.play();
-        }
-      } catch (error) {
-        reportPlayerError(error, 'post-user-play');
-      }
-      return;
-    }
-    const shouldPause = player.playing;
-    setPostPaused(shouldPause);
-    if (shouldPause) {
-      releaseVideoPlayback(playbackOwner);
-      pauseSafely('post-user-pause');
-    } else if (ready) {
-      claimVideoPlayback(
-        playbackOwner,
-        () => player.pause(),
-        (error) => reportUnexpectedClientError(error, 'shared-video-coordinator-pause'),
-      );
-      try {
-        player.play();
-      } catch (error) {
-        reportPlayerError(error, 'post-user-resume');
-      }
-    }
+    onPress?.();
   };
 
   const togglePostSound = () => {
@@ -378,7 +347,7 @@ function SharedVideoContent({
         <>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={postSoundEnabled ? (postPaused ? 'Reprendre la vidéo' : 'Mettre la vidéo en pause') : 'Lire la vidéo avec le son'}
+            accessibilityLabel="Ouvrir la vidéo"
             onPress={handlePostPress}
             style={[StyleSheet.absoluteFill, { zIndex: 1 }]}
           />

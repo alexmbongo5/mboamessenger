@@ -7,7 +7,9 @@ import {
 
 function makeRecipient(index: number, language: 'fr' | 'en' = 'fr') {
   return {
+    user_id: `user_${index}`,
     token: `ExpoPushToken[token_${index}]`,
+    platform: 'unknown' as 'android' | 'ios' | 'unknown',
     title: 'Discussion',
     conversation_type: 'group' as const,
     language,
@@ -16,8 +18,32 @@ function makeRecipient(index: number, language: 'fr' | 'en' = 'fr') {
     show_preview: 1,
     sound: 1,
     vibration: 1,
+    muted: 0,
     unread_count: 2,
   };
+}
+
+function makeMessagePushInput(
+  recipients: ReturnType<typeof makeRecipient>[],
+  type: string,
+  text: string,
+) {
+  return {
+    conversationId: 'conversation-123',
+    messageId: 'message-123',
+    senderId: 'sender-123',
+    sequence: 1,
+    type,
+    text,
+    recipientIds: recipients.map((recipient) => recipient.user_id),
+  };
+}
+
+function makeEnv(DB: WorkerBindings['DB']): WorkerBindings {
+  return {
+    DB,
+    DELIVERY_RECEIPT_SECRET: 'test-delivery-receipt-secret-32-bytes',
+  } as WorkerBindings;
 }
 
 function makeBindings(recipients: ReturnType<typeof makeRecipient>[], deletedTokens: string[] = []) {
@@ -64,12 +90,10 @@ describe('message push delivery', () => {
     const recipients = [makeRecipient(1), makeRecipient(2)];
     const { DB } = makeBindings(recipients);
 
-    await sendMessagePushNotifications({ DB } as WorkerBindings, {
-      conversationId: 'conversation-123',
-      senderId: 'sender-123',
-      type: 'text',
-      text: 'Bonjour',
-    });
+    await expect(sendMessagePushNotifications(
+      makeEnv(DB),
+      makeMessagePushInput(recipients, 'text', 'Bonjour'),
+    )).resolves.toBe(false);
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     const requestSizes = fetchMock.mock.calls.map(([, init]) =>
@@ -84,12 +108,10 @@ describe('message push delivery', () => {
     }), { status: 400 })));
     const { DB } = makeBindings([makeRecipient(1)]);
 
-    await sendMessagePushNotifications({ DB } as WorkerBindings, {
-      conversationId: 'conversation-123',
-      senderId: 'sender-123',
-      type: 'text',
-      text: 'Bonjour',
-    });
+    await expect(sendMessagePushNotifications(
+      makeEnv(DB),
+      makeMessagePushInput([makeRecipient(1)], 'text', 'Bonjour'),
+    )).resolves.toBe(false);
 
     expect(errorLog).toHaveBeenCalledWith('Expo message push request failed.', {
       status: 400,
@@ -114,14 +136,14 @@ describe('message push delivery', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     const { DB } = makeBindings([makeRecipient(1)]);
-    const env = { DB, EXPO_ACCESS_TOKEN: 'test-expo-access-token' } as WorkerBindings;
+    const env = {
+      DB,
+      EXPO_ACCESS_TOKEN: 'test-expo-access-token',
+      DELIVERY_RECEIPT_SECRET: 'test-delivery-receipt-secret-32-bytes',
+    } as WorkerBindings;
 
-    const sending = sendMessagePushNotifications(env, {
-      conversationId: 'conversation-123',
-      senderId: 'sender-123',
-      type: 'text',
-      text: 'Bonjour',
-    });
+    const sending = sendMessagePushNotifications(env, makeMessagePushInput([makeRecipient(1)], 'text', 'Bonjour'));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     await vi.advanceTimersByTimeAsync(15_000);
     await sending;
 
@@ -147,14 +169,9 @@ describe('message push delivery', () => {
       language: index === 100 ? 'en' as const : 'fr' as const,
     }));
     const { DB, statements } = makeBindings(recipients);
-    const env = { DB } as WorkerBindings;
+    const env = makeEnv(DB);
 
-    await sendMessagePushNotifications(env, {
-      conversationId: 'conversation-123',
-      senderId: 'sender-123',
-      type: 'text',
-      text: 'Bonjour',
-    });
+    await sendMessagePushNotifications(env, makeMessagePushInput(recipients, 'text', 'Bonjour'));
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const firstBatch = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as {
@@ -171,8 +188,48 @@ describe('message push delivery', () => {
       threadId: 'conversation-123',
     });
     expect(secondBatch[0].body).toBe('Awa: New message');
-    expect(statements[0]).toContain('recipient.muted_until IS NULL');
-    expect(statements[0]).toContain('recipient.muted_until <= unixepoch()');
+    expect(statements[0]).toContain('recipient.muted_until = 0');
+    expect(statements[0]).toContain('recipient.user_id IN (');
+  });
+
+  it('sends Android data-only pushes and iOS mutable notifications with signed receipt claims', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({
+      data: [{ status: 'error', details: { error: 'MessageRateExceeded' } }],
+    }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const android = { ...makeRecipient(1), platform: 'android' as const };
+    const ios = { ...makeRecipient(2), platform: 'ios' as const, muted: 1 };
+    const { DB } = makeBindings([android, ios]);
+
+    await sendMessagePushNotifications(
+      makeEnv(DB),
+      makeMessagePushInput([android, ios], 'text', 'Bonjour'),
+    );
+
+    const sent = fetchMock.mock.calls.map(([, init]) =>
+      JSON.parse(String(init?.body)) as Record<string, unknown>[]);
+    const androidPush = sent.flat().find((push) => push.to === android.token);
+    const iosPush = sent.flat().find((push) => push.to === ios.token);
+    expect(androidPush).toMatchObject({
+      priority: 'high',
+      data: {
+        messageId: 'message-123',
+        conversationId: 'conversation-123',
+        sequence: 1,
+        deliveryReceiptToken: expect.any(String),
+      },
+    });
+    expect(androidPush).not.toHaveProperty('title');
+    expect(iosPush).toMatchObject({
+      mutableContent: true,
+      priority: 'normal',
+      interruptionLevel: 'passive',
+      sound: null,
+      data: {
+        messageId: 'message-123',
+        deliveryReceiptToken: expect.any(String),
+      },
+    });
   });
 
   it('removes a token rejected as unregistered by Expo', async () => {
@@ -181,14 +238,9 @@ describe('message push delivery', () => {
       data: [{ status: 'error', details: { error: 'DeviceNotRegistered' } }],
     }), { status: 200 })));
     const { DB } = makeBindings([makeRecipient(1)], deletedTokens);
-    const env = { DB } as WorkerBindings;
+    const env = makeEnv(DB);
 
-    await sendMessagePushNotifications(env, {
-      conversationId: 'conversation-123',
-      senderId: 'sender-123',
-      type: 'audio',
-      text: '',
-    });
+    await sendMessagePushNotifications(env, makeMessagePushInput([makeRecipient(1)], 'audio', ''));
 
     expect(deletedTokens).toEqual(['ExpoPushToken[token_1]']);
   });
@@ -203,12 +255,7 @@ describe('message push delivery', () => {
     vi.stubGlobal('fetch', fetchMock);
     const { DB } = makeBindings([makeRecipient(1, 'en')]);
 
-    await sendMessagePushNotifications({ DB } as WorkerBindings, {
-      conversationId: 'conversation-123',
-      senderId: 'sender-123',
-      type: 'audio',
-      text: '',
-    });
+    await sendMessagePushNotifications(makeEnv(DB), makeMessagePushInput([makeRecipient(1, 'en')], 'audio', ''));
 
     const sent = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as { body: string }[];
     expect(sent[0].body).toBe('Awa: Voice message');

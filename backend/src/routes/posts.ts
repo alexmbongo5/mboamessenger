@@ -40,6 +40,7 @@ const createPostSchema = z.object({
   body: z.string().trim().max(5000).default(''),
   caption: z.string().trim().max(300).default(''),
   mediaId: z.string().uuid().nullable().default(null),
+  originalPostId: z.string().uuid().nullable().optional().default(null),
   idempotencyKey: z.string().uuid(),
 }).strict();
 const commentSchema = z.object({
@@ -47,6 +48,10 @@ const commentSchema = z.object({
   idempotencyKey: z.string().uuid(),
 }).strict();
 const postDeletionSchema = z.object({ idempotencyKey: z.string().uuid() }).strict();
+const postShareSchema = z.object({
+  comment: z.string().trim().max(5000).default(''),
+  idempotencyKey: z.string().uuid(),
+}).strict();
 const reportSchema = z.object({ reason: z.string().trim().min(1).max(500) }).strict();
 
 type PostRecord = {
@@ -54,6 +59,8 @@ type PostRecord = {
   author_id: string;
   body: string | null;
   caption: string | null;
+  original_post_id: string | null;
+  share_count: number;
   created_at: string;
   updated_at: string;
   display_name: string;
@@ -110,7 +117,8 @@ function parseCursor(value: string | undefined): { createdAt: string; id: string
 }
 
 const postSelect = `
-  SELECT p.id, p.author_id, p.body, p.caption, p.created_at, p.updated_at,
+  SELECT p.id, p.author_id, p.body, p.caption, p.original_post_id, p.share_count,
+         p.created_at, p.updated_at,
          u.display_name, u.username, u.avatar_url, u.is_verified,
          CASE WHEN u.username = 'mboa.messenger' AND u.role = 'admin' THEN 1 ELSE 0 END AS is_official,
          (SELECT COUNT(*) FROM post_likes AS l JOIN users AS lu ON lu.id = l.user_id
@@ -149,6 +157,22 @@ async function postResponses(
   posts: PostRecord[],
 ) {
   if (!posts.length) return [];
+  const originalIds = [...new Set(posts
+    .map((post) => post.original_post_id)
+    .filter((id): id is string => Boolean(id)))];
+  const originalsById = new Map<string, any>();
+  if (originalIds.length) {
+    const placeholders = originalIds.map(() => '?').join(', ');
+    const originalResult = await env.DB.prepare(
+      `${postSelect} AND p.id IN (${placeholders})`,
+    ).bind(
+      viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId,
+      ...originalIds,
+    ).all<PostRecord>();
+    if (!originalResult.success) throw new ApiError(500, 'DATABASE_ERROR', 'Impossible de charger les publications originales.');
+    const originalResponses = await postResponses(env, requestUrl, viewerId, originalResult.results);
+    for (const original of originalResponses) originalsById.set(original.id, original);
+  }
   const placeholders = posts.map(() => '?').join(', ');
   const mediaResult = await env.DB.prepare(
     `SELECT id, post_id, media_type, media_key, thumbnail_key, mime_type,
@@ -176,6 +200,9 @@ async function postResponses(
     updatedAt: post.updated_at,
     likeCount: post.like_count,
     commentCount: post.comment_count,
+    shareCount: post.share_count,
+    originalPostId: post.original_post_id,
+    originalPost: post.original_post_id ? originalsById.get(post.original_post_id) ?? null : null,
     isLiked: post.is_liked === 1,
     media: (mediaByPost.get(post.id) ?? []).map((media) => ({
       id: media.id,
@@ -409,8 +436,16 @@ postsRoutes.post('/', requireAuthentication, async (context) => {
   if (existing) {
     return context.json({ data: { post: (await postResponses(context.env, context.req.url, authorId, [existing]))[0] } });
   }
-  if (!input.body && !input.caption && !input.mediaId) {
+  if (!input.body && !input.caption && !input.mediaId && !input.originalPostId) {
     throw new ApiError(400, 'EMPTY_POST', 'Ajoute un texte ou un média avant de publier.');
+  }
+  if (input.originalPostId) {
+    if (input.mediaId) throw new ApiError(400, 'INVALID_REPOST', 'Un repost ne peut pas contenir de nouveau média.');
+    const original = await requireVisiblePost(context.env, input.originalPostId, authorId);
+    if (original.original_post_id) {
+      // Reposting a repost always points to the root publication.
+      input.originalPostId = original.original_post_id;
+    }
   }
   let upload: {
     id: string; media_key: string; thumbnail_key: string | null; media_type: 'image' | 'video';
@@ -442,9 +477,10 @@ postsRoutes.post('/', requireAuthentication, async (context) => {
   const createdAt = new Date().toISOString();
   const statements = [
     context.env.DB.prepare(
-      `INSERT INTO posts (id, author_id, body, caption, idempotency_key, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(postId, authorId, input.body || null, input.caption || null, input.idempotencyKey, createdAt, createdAt),
+      `INSERT INTO posts (id, author_id, body, caption, original_post_id, idempotency_key, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(postId, authorId, input.body || null, input.caption || null,
+      input.originalPostId, input.idempotencyKey, createdAt, createdAt),
     ...(upload && mediaId ? [
       context.env.DB.prepare(
         `INSERT INTO post_media (id, post_id, media_type, media_key, thumbnail_key, mime_type,
@@ -469,6 +505,86 @@ postsRoutes.get('/:id', requireAuthentication, async (context) => {
   return context.json({ data: { post: (await postResponses(context.env, context.req.url, viewerId, [post]))[0] } });
 });
 
+postsRoutes.post('/:id/share', requireAuthentication, async (context) => {
+  const userId = context.get('authUserId');
+  const targetId = context.req.param('id');
+  const input = await readJson(context, postShareSchema);
+  const target = await requireVisiblePost(context.env, targetId, userId);
+  const originalId = target.original_post_id ?? target.id;
+  const original = await requireVisiblePost(context.env, originalId, userId);
+
+  const now = Date.now();
+  const rate = await context.env.DB.prepare(
+    `INSERT INTO post_share_rate_limits (user_id, window_started_at, request_count)
+     VALUES (?, ?, 1)
+     ON CONFLICT(user_id) DO UPDATE SET
+       window_started_at = CASE
+         WHEN post_share_rate_limits.window_started_at <= ? THEN excluded.window_started_at
+         ELSE post_share_rate_limits.window_started_at
+       END,
+       request_count = CASE
+         WHEN post_share_rate_limits.window_started_at <= ? THEN 1
+         ELSE post_share_rate_limits.request_count + 1
+       END
+     WHERE post_share_rate_limits.window_started_at <= ?
+        OR post_share_rate_limits.request_count < 20`,
+  ).bind(userId, now, now - 60_000, now - 60_000, now - 60_000).run();
+  if (!rate.success) throw new ApiError(500, 'DATABASE_ERROR', 'Impossible de vérifier la limite de partage.');
+  if (rate.meta.changes !== 1) throw new ApiError(429, 'POST_SHARE_RATE_LIMITED', 'Tu partage trop vite. Réessaie dans une minute.');
+
+  const existing = await context.env.DB.prepare(
+    `SELECT repost_post_id AS post_id FROM post_repost_shares
+     WHERE shared_by = ? AND idempotency_key = ? LIMIT 1`,
+  ).bind(userId, input.idempotencyKey).first<{ post_id: string }>();
+  if (existing) {
+    const repost = await getVisiblePost(context.env, existing.post_id, userId);
+    if (repost) return context.json({ data: { post: (await postResponses(context.env, context.req.url, userId, [repost]))[0] } }, 200);
+  }
+
+  const createdAt = new Date().toISOString();
+  const repostId = input.idempotencyKey;
+  const saved = await context.env.DB.batch([
+    context.env.DB.prepare(
+      `INSERT INTO posts (id, author_id, body, caption, original_post_id, idempotency_key, created_at, updated_at)
+       VALUES (?, ?, ?, NULL, ?, ?, ?, ?)`,
+    ).bind(repostId, userId, input.comment || null, originalId, input.idempotencyKey, createdAt, createdAt),
+    context.env.DB.prepare(
+      `INSERT INTO post_repost_shares (id, original_post_id, repost_post_id, shared_by, idempotency_key, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).bind(crypto.randomUUID(), originalId, repostId, userId, input.idempotencyKey, createdAt),
+    context.env.DB.prepare(
+      'UPDATE posts SET share_count = share_count + 1, updated_at = ? WHERE id = ?',
+    ).bind(createdAt, originalId),
+  ]);
+  if (saved.some((result) => !result.success)) {
+    throw new ApiError(500, 'DATABASE_ERROR', 'Impossible d’enregistrer le repost.');
+  }
+
+  if (original.author_id !== userId) {
+    const notification = await context.env.DB.prepare(
+      `INSERT INTO post_notifications (id, recipient_id, actor_id, post_id, notification_type, created_at)
+       SELECT ?, ?, ?, ?, 'share', ? WHERE NOT EXISTS (
+         SELECT 1 FROM blocks WHERE (blocker_id = ? AND blocked_id = ?)
+           OR (blocker_id = ? AND blocked_id = ?)
+       )`,
+    ).bind(
+      crypto.randomUUID(), original.author_id, userId, originalId, createdAt,
+      original.author_id, userId, userId, original.author_id,
+    ).run();
+    if (!notification.success) throw new ApiError(500, 'DATABASE_ERROR', 'Impossible d’enregistrer la notification.');
+    context.executionCtx.waitUntil(sendPostActivityPushNotification(context.env, {
+      recipientId: original.author_id,
+      actorId: userId,
+      postId: originalId,
+      kind: 'share',
+    }).catch((error: unknown) => console.error('Post share notification failed.', error)));
+  }
+
+  const repost = await getVisiblePost(context.env, repostId, userId);
+  if (!repost) throw new ApiError(500, 'DATABASE_ERROR', 'Le repost enregistré est introuvable.');
+  return context.json({ data: { post: (await postResponses(context.env, context.req.url, userId, [repost]))[0] } }, 201);
+});
+
 postsRoutes.delete('/:id', requireAuthentication, async (context) => {
   const userId = context.get('authUserId');
   const { idempotencyKey } = await readJson(context, postDeletionSchema);
@@ -488,8 +604,12 @@ postsRoutes.delete('/:id', requireAuthentication, async (context) => {
        SELECT 1 FROM users AS official WHERE official.id = ?
          AND official.username = 'mboa.messenger' AND official.role = 'admin'
      )) LIMIT 1`,
-  ).bind(postId, userId, userId).first<{ author_id: string }>();
+  ).bind(postId, userId, userId).first<{ author_id: string; original_post_id: string | null }>();
   if (!post) throw new ApiError(404, 'POST_NOT_FOUND', 'Cette publication est introuvable.');
+  const originalReference = await context.env.DB.prepare(
+    'SELECT original_post_id FROM posts WHERE id = ? LIMIT 1',
+  ).bind(postId).first<{ original_post_id: string | null }>();
+  const originalPostId = originalReference?.original_post_id ?? null;
   const media = await context.env.DB.prepare(
     'SELECT media_key, thumbnail_key FROM post_media WHERE post_id = ?',
   ).bind(postId).all<{ media_key: string; thumbnail_key: string | null }>();
@@ -502,7 +622,18 @@ postsRoutes.delete('/:id', requireAuthentication, async (context) => {
     ...media.results.map((item) => context.env.DB.prepare(
       'INSERT INTO media_cleanup (media_key, thumb_key) VALUES (?, ?)',
     ).bind(item.media_key, item.thumbnail_key)),
-    context.env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(postId),
+    ...(originalPostId
+      ? [
+          context.env.DB.prepare(
+            'UPDATE posts SET share_count = MAX(0, share_count - 1), updated_at = ? WHERE id = ?',
+          ).bind(createdAt, originalPostId),
+          context.env.DB.prepare('DELETE FROM post_repost_shares WHERE repost_post_id = ?').bind(postId),
+          context.env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(postId),
+        ]
+      : [
+          context.env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(postId),
+        ]
+    ),
   ]);
   if (deleted.some((result) => !result.success) || deleted.at(-1)?.meta.changes !== 1) {
     throw new ApiError(500, 'DATABASE_ERROR', 'Impossible de supprimer la publication.');

@@ -8,6 +8,7 @@ const pushRoutes = new Hono<{ Bindings: WorkerBindings; Variables: AuthVariables
 
 const registerSchema = z.object({
   token: z.string().regex(/^(Expo|Exponent)PushToken\[[A-Za-z0-9_-]+\]$/),
+  platform: z.enum(['android', 'ios', 'unknown']).default('unknown'),
   showPreview: z.boolean().default(true),
   sound: z.boolean().default(true),
   vibration: z.boolean().default(true),
@@ -26,10 +27,11 @@ pushRoutes.post('/register', async (context) => {
   }
   const userId = context.get('authUserId');
   const result = await context.env.DB.prepare(
-    `INSERT INTO push_tokens (token, user_id, show_preview, sound, vibration, updated_at)
-     VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    `INSERT INTO push_tokens (token, user_id, platform, show_preview, sound, vibration, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
      ON CONFLICT(token) DO UPDATE SET
        user_id = excluded.user_id,
+       platform = excluded.platform,
        show_preview = excluded.show_preview,
        sound = excluded.sound,
        vibration = excluded.vibration,
@@ -37,6 +39,7 @@ pushRoutes.post('/register', async (context) => {
   ).bind(
     input.data.token,
     userId,
+    input.data.platform,
     Number(input.data.showPreview),
     Number(input.data.sound),
     Number(input.data.vibration),

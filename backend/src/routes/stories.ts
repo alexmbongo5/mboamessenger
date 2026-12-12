@@ -6,6 +6,8 @@ import { signStatusMedia, verifyStatusMediaSignature } from '../lib/status-signa
 import { signStoryUpload, verifyStoryUploadSignature } from '../lib/story-signature';
 import { logActionDiagnostic } from '../lib/action-diagnostics';
 import { authenticationMiddleware } from './auth';
+import { hasBlockRelation } from '../lib/blocks';
+import { sendPostActivityPushNotification } from '../lib/push-notifications';
 
 const STORY_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const STORY_MEDIA_URL_MAX_LIFETIME_SECONDS = STORY_LIFETIME_MS / 1000;
@@ -31,6 +33,13 @@ const textStorySchema = z.object({
   backgroundColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#155B45'),
   pattern: z.enum(['none', 'adinkra']).default('none'),
   font: z.enum(['sans', 'serif', 'rounded']).default('sans'),
+});
+const sharedPostStorySchema = z.object({
+  type: z.literal('post'),
+  storyId: z.string().uuid().optional(),
+  postId: z.string().uuid(),
+  caption: z.string().trim().max(300).optional().default(''),
+  backgroundColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#155B45'),
 });
 const mediaStorySchema = z.discriminatedUnion('type', [
   z.object({
@@ -89,6 +98,7 @@ type StoryRecord = {
   pattern: 'none' | 'adinkra' | null;
   font: 'sans' | 'serif' | 'rounded' | null;
   duration_seconds: number | null;
+  shared_post_id?: string | null;
   created_at: string;
   expires_at: string;
   viewed?: number;
@@ -174,6 +184,7 @@ async function createStoryResponse(context: StoryContext, record: StoryRecord) {
     pattern: record.pattern,
     font: record.font,
     durationSeconds: record.duration_seconds,
+    sharedPostId: record.shared_post_id ?? null,
     createdAt: record.created_at,
     expiresAt: record.expires_at,
     viewed: Boolean(record.viewed),
@@ -437,7 +448,7 @@ storiesRoutes.get('/feed', async (context) => {
   const result = await context.env.DB.prepare(
     `SELECT s.id, s.user_id, u.display_name, u.is_verified, u.avatar_url, s.type, s.body, s.caption,
             s.media_key, s.content_type, s.media_size, s.media_width, s.media_height,
-            s.thumbnail_key, s.thumbnail_size, s.background_color, s.pattern, s.font,
+            s.thumbnail_key, s.thumbnail_size, s.background_color, s.pattern, s.font, s.shared_post_id,
             s.duration_seconds, s.created_at, s.expires_at,
             CASE WHEN own_view.story_id IS NULL THEN 0 ELSE 1 END AS viewed,
             COALESCE(view_counts.view_count, 0) AS view_count
@@ -663,7 +674,113 @@ storiesRoutes.post('/', async (context) => {
     throw error;
   }
   const textResult = textStorySchema.safeParse(body);
+  const sharedPostResult = sharedPostStorySchema.safeParse(body);
   const mediaResult = mediaStorySchema.safeParse(body);
+  if (sharedPostResult.success) {
+    const userId = context.get('authUserId');
+    await consumeStoryRateLimit(context.env, userId);
+    const input = sharedPostResult.data;
+    const target = await context.env.DB.prepare(
+      `SELECT p.id, p.author_id, p.original_post_id
+       FROM posts AS p JOIN users AS u ON u.id = p.author_id
+       WHERE p.id = ? AND p.deleted_at IS NULL AND u.deleted_at IS NULL
+         AND (u.username = 'mboa.messenger' AND u.role = 'admin' OR NOT EXISTS (
+           SELECT 1 FROM blocks AS b
+           WHERE (b.blocker_id = ? AND b.blocked_id = p.author_id)
+              OR (b.blocked_id = ? AND b.blocker_id = p.author_id)
+         ))
+       LIMIT 1`,
+    ).bind(input.postId, userId, userId).first<{ id: string; author_id: string; original_post_id: string | null }>();
+    if (!target) throw new ApiError(404, 'POST_NOT_FOUND', 'Cette publication est introuvable.');
+    const originalId = target.original_post_id ?? target.id;
+
+    const existingShare = await context.env.DB.prepare(
+      `SELECT story_id FROM post_story_shares
+       WHERE shared_by = ? AND original_post_id = ? LIMIT 1`,
+    ).bind(userId, originalId).first<{ story_id: string }>();
+    if (existingShare) {
+      const existing = await context.env.DB.prepare(
+        "SELECT s.id FROM stories AS s WHERE s.id = ? AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') LIMIT 1",
+      ).bind(existingShare.story_id).first<{ id: string }>();
+      if (existing) throw new ApiError(409, 'ALREADY_SHARED', 'Cette publication est déjà dans ta story.');
+    }
+
+    const id = input.storyId ?? crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + STORY_LIFETIME_MS).toISOString();
+    const author = await context.env.DB.prepare(
+      'SELECT display_name, is_verified, avatar_url FROM users WHERE id = ? LIMIT 1',
+    ).bind(userId).first<{ display_name: string; is_verified: number; avatar_url: string | null }>();
+    if (!author) throw new ApiError(404, 'USER_NOT_FOUND', 'Ce compte est introuvable.');
+
+    const saved = await context.env.DB.batch([
+      context.env.DB.prepare(
+        `INSERT INTO stories (
+           id, user_id, type, body, caption, shared_post_id, background_color, pattern, font,
+           duration_seconds, created_at, published_at, expires_at, status
+         ) VALUES (?, ?, 'text', NULL, ?, ?, ?, 'none', 'sans', 5, ?, ?, ?, 'ready')`,
+      ).bind(id, userId, input.caption || null, originalId, input.backgroundColor, createdAt, createdAt, expiresAt),
+      context.env.DB.prepare(
+        `INSERT OR IGNORE INTO post_story_shares
+         (id, original_post_id, story_id, shared_by, idempotency_key, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).bind(crypto.randomUUID(), originalId, id, userId, input.storyId ?? id, createdAt),
+      context.env.DB.prepare(
+        'UPDATE posts SET share_count = share_count + 1, updated_at = ? WHERE id = ?',
+      ).bind(createdAt, originalId),
+    ]);
+    if (saved.some((result) => !result.success)) {
+      throw new ApiError(500, 'DATABASE_ERROR', 'Impossible d’enregistrer cette story.');
+    }
+    const originalAuthor = await context.env.DB.prepare(
+      'SELECT author_id FROM posts WHERE id = ? LIMIT 1',
+    ).bind(originalId).first<{ author_id: string }>();
+    if (originalAuthor && originalAuthor.author_id !== userId && !await hasBlockRelation(context.env, originalAuthor.author_id, userId)) {
+      await context.env.DB.prepare(
+        `INSERT INTO post_notifications (id, recipient_id, actor_id, post_id, notification_type, created_at)
+         VALUES (?, ?, ?, ?, 'story_share', ?)`,
+      ).bind(crypto.randomUUID(), originalAuthor.author_id, userId, originalId, createdAt).run();
+      context.executionCtx.waitUntil(sendPostActivityPushNotification(context.env, {
+        recipientId: originalAuthor.author_id,
+        actorId: userId,
+        postId: originalId,
+        kind: 'story_share',
+      }).catch((error: unknown) => console.error('Post story share notification failed.', error)));
+    }
+    const story = {
+      id,
+      user_id: userId,
+      display_name: author.display_name,
+      is_verified: author.is_verified,
+      avatar_url: author.avatar_url,
+      type: 'text' as const,
+      body: null,
+      caption: input.caption || null,
+      media_key: null,
+      content_type: null,
+      media_size: null,
+      media_width: null,
+      media_height: null,
+      thumbnail_key: null,
+      thumbnail_size: null,
+      background_color: input.backgroundColor,
+      pattern: 'none' as const,
+      font: 'sans' as const,
+      duration_seconds: 5,
+      shared_post_id: originalId,
+      created_at: createdAt,
+      expires_at: expiresAt,
+      viewed: 0,
+      view_count: 0,
+    };
+    scheduleStoryFeedChanged(
+      (promise) => context.executionCtx.waitUntil(promise),
+      context.env,
+      userId,
+      context.get('requestId'),
+    );
+    return context.json({ data: { story: await createStoryResponse(context, story as StoryRecord) } }, 201);
+  }
   if (textResult.success) {
     logActionDiagnostic(context.env, requestId, 'story-publish', 'validation-finished', { storyType: 'text' });
     const userId = context.get('authUserId');

@@ -4,6 +4,7 @@ import {
   readFileSync,
   renameSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -82,6 +83,27 @@ if (
 }
 
 const staticDirectory = path.join(outputDirectory, '_expo', 'static', 'js', 'web');
+const indexPath = path.join(outputDirectory, 'index.html');
+const indexHtml = readFileSync(indexPath, 'utf8');
+const entryScript = indexHtml.match(
+  /<script src="(\/_expo\/static\/js\/web\/entry-[^"]+\.js)" defer><\/script>/,
+);
+if (!entryScript) {
+  throw new Error('Web export is missing its entry bundle reference.');
+}
+const entryBundlePath = path.join(
+  outputDirectory,
+  ...entryScript[1].split('/').filter(Boolean),
+);
+if (!statSync(entryBundlePath, { throwIfNoEntry: false })?.size) {
+  throw new Error('Web export references a missing entry bundle.');
+}
+const versionedIndex = indexHtml.replace(
+  entryScript[1],
+  `${entryScript[1]}?build=${Date.now().toString(36)}`,
+);
+writeFileSync(indexPath, versionedIndex);
+
 const bundledNodeModulesDirectory = path.join(outputDirectory, 'assets', 'node_modules');
 const normalizedNodeModulesDirectory = path.join(
   outputDirectory,

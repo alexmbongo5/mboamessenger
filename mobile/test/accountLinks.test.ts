@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   getAppAccountUrl,
   getPublicAccountUrl,
+  getPublicPostUrl,
+  parseSharedPostUrl,
   normalizeSharedUsername,
   parseSharedAccountUrl,
 } from '../src/share/accountLinks';
@@ -21,5 +23,12 @@ describe('shared account links', () => {
   it('generates links containing only the normalized username', () => {
     expect(getPublicAccountUrl('AMA_K')).toBe('https://mboamessenger.com/u/ama_k');
     expect(getAppAccountUrl('AMA_K')).toBe('mboa://u/ama_k');
+  });
+
+  it('parses and generates stable post links', () => {
+    const postId = '123e4567-e89b-42d3-a456-426614174000';
+    expect(parseSharedPostUrl(`https://mboamessenger.com/p/${postId}`)).toBe(postId);
+    expect(parseSharedPostUrl(`mboa://p/${postId}`)).toBe(postId);
+    expect(getPublicPostUrl(postId)).toBe(`https://mboamessenger.com/p/${postId}`);
   });
 });

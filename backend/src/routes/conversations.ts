@@ -11,13 +11,13 @@ import {
   reserveConversationMessageSequence,
   cacheConversationReceiptMessages,
   recordConversationReceipt,
+  scheduleMessageDeliveryPush,
   warmConversationMessageSequence,
 } from '../lib/realtime-cache';
 import { authenticationMiddleware, requireAuthentication } from './auth';
 import { findVisibleStory } from './stories';
 import {
   sendGroupAvatarPushNotifications,
-  sendMessagePushNotifications,
 } from '../lib/push-notifications';
 import { findBlockedUsers, hasBlockRelation } from '../lib/blocks';
 import { consumeMessageDeletionRateLimit, deleteMessages } from '../lib/message-deletion';
@@ -890,6 +890,7 @@ async function authenticateWebSocket(
   env: WorkerBindings,
   conversationId: string | null,
 ): Promise<WebSocketIdentity> {
+  const authStartedAt = performance.now();
   const protocols = (request.headers.get('Sec-WebSocket-Protocol') ?? '')
     .split(',')
     .map((protocol) => protocol.trim())
@@ -906,6 +907,7 @@ async function authenticateWebSocket(
     }
 
     const now = Date.now();
+    const ticketCheckStartedAt = performance.now();
     const record = await env.DB.prepare(
       `UPDATE websocket_tickets
        SET used_at = ?
@@ -919,18 +921,27 @@ async function authenticateWebSocket(
         conversation_id: string | null;
         token_version: number;
       }>();
+    const ticketCheckMs = performance.now() - ticketCheckStartedAt;
     if (!record) {
       throw new ApiError(401, 'INVALID_SOCKET_TICKET', 'Le ticket WebSocket est invalide ou expiré.');
     }
     if (record.conversation_id !== conversationId) {
       throw new ApiError(403, 'SOCKET_TICKET_SCOPE', 'Ce ticket ne donne pas accès à cette connexion.');
     }
+    const sessionCheckStartedAt = performance.now();
     const user = await env.DB.prepare(
       'SELECT token_version FROM users WHERE id = ? LIMIT 1',
     ).bind(record.user_id).first<{ token_version: number }>();
+    const sessionCheckMs = performance.now() - sessionCheckStartedAt;
     if (!user || user.token_version !== record.token_version) {
       throw new ApiError(401, 'UNAUTHORIZED', 'Ta session a expiré. Reconnecte-toi.');
     }
+    console.info('websocket_auth_timing', {
+      protocolVersion: 2,
+      ticketCheckMs,
+      sessionCheckMs,
+      durationMs: performance.now() - authStartedAt,
+    });
     return {
       userId: record.user_id,
       tokenVersion: record.token_version,
@@ -946,6 +957,10 @@ async function authenticateWebSocket(
   if (!session) {
     throw new ApiError(401, 'UNAUTHORIZED', 'Ta session a expiré. Reconnecte-toi.');
   }
+  console.info('websocket_auth_timing', {
+    protocolVersion: 1,
+    durationMs: performance.now() - authStartedAt,
+  });
   return {
     userId: session.userId,
     tokenVersion: session.tokenVersion,
@@ -1614,7 +1629,7 @@ conversationRoutes.get('/socket', async (context) => {
   const id = context.env.CONVERSATIONS.idFromName(`user:${identity.userId}`);
   const objectUrl = new URL(context.req.url);
   objectUrl.pathname = '/api/conversations/socket';
-  return context.env.CONVERSATIONS.get(id).fetch(
+  return context.env.CONVERSATIONS.get(id, { locationHint: 'afr' }).fetch(
     forwardWebSocketRequest(context.req.raw, objectUrl, identity),
   );
 });
@@ -2534,9 +2549,11 @@ conversationRoutes.post('/:conversationId/messages', async (context) => {
       },
     });
     context.executionCtx.waitUntil(
-      sendMessagePushNotifications(context.env, {
+      scheduleMessageDeliveryPush(context.env, {
         conversationId,
+        messageId: record.id,
         senderId: userId,
+        sequence: record.seq,
         type: input.type,
         text: input.text,
       }).catch((error: unknown) => {

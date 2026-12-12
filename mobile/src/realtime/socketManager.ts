@@ -1,7 +1,8 @@
 import * as Network from 'expo-network';
+import * as Crypto from 'expo-crypto';
+import * as SecureStore from 'expo-secure-store';
 import { AppState, Platform } from 'react-native';
 import {
-  createRealtimeDeviceId,
   openInboxSocket,
   parseConversationSocketEvent,
   syncApi,
@@ -19,9 +20,9 @@ import {
 import { registerRealtimeMessageSender, wakeSync } from '../data/syncService';
 import { updateServerClock } from '../lib/dateTime';
 
-type ConnectionStatus = 'connecting' | 'connected' | 'offline';
+export type RealtimeConnectionStatus = 'connecting' | 'connected' | 'offline';
 type EventListener = (event: ConversationSocketEvent) => void | Promise<void>;
-type StatusListener = (status: ConnectionStatus) => void;
+type StatusListener = (status: RealtimeConnectionStatus) => void;
 
 type Subscriber = {
   onEvent: EventListener;
@@ -30,8 +31,11 @@ type Subscriber = {
 
 type PendingMessageSend = {
   resolve: (message: ConversationMessage | null) => void;
-  timer: ReturnType<typeof setTimeout>;
-  sentAt: number;
+  reject: (error: Error) => void;
+  promise: Promise<ConversationMessage | null>;
+  clientStartedAt?: number;
+  clientSentAt?: number;
+  timeout?: ReturnType<typeof setTimeout>;
 };
 
 type PendingReceipt = {
@@ -39,6 +43,7 @@ type PendingReceipt = {
   throughMessageId: string;
   throughSeq: number;
   status: 'delivered' | 'read';
+  source: 'websocket' | 'resync';
   lastSentAt?: number;
 };
 
@@ -51,14 +56,20 @@ type InboxConnection = {
   userId: string;
   accessToken: string;
   deviceId: string;
+  connectionId?: string;
+  connectedAt?: number;
+  closeInitiator?: string;
   subscribers: Set<Subscriber>;
   socket?: WebSocket;
+  connecting: boolean;
+  connectAbortController?: AbortController;
   retryTimer?: ReturnType<typeof setTimeout>;
   heartbeatTimer?: ReturnType<typeof setTimeout>;
   retryAttempt: number;
+  reconnectCount: number;
   generation: number;
   cursor: number;
-  status: ConnectionStatus;
+  status: RealtimeConnectionStatus;
   incoming: Promise<void>;
   lastPongAt: number;
   pendingMessageSends: Map<string, PendingMessageSend>;
@@ -69,6 +80,37 @@ type InboxConnection = {
 const maximumReconnectDelay = 15_000;
 const heartbeatInterval = 30_000;
 const heartbeatTimeout = 65_000;
+const messageAckTimeout = 10_000;
+const realtimeDeviceIdKey = 'mboa.realtime.device-id';
+const realtimeDeviceIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+let realtimeDeviceIdPromise: Promise<string> | undefined;
+
+function getRealtimeDeviceId(): Promise<string> {
+  if (!realtimeDeviceIdPromise) {
+    realtimeDeviceIdPromise = (async () => {
+      try {
+        const storedId = Platform.OS === 'web'
+          ? typeof localStorage === 'undefined' ? null : localStorage.getItem(realtimeDeviceIdKey)
+          : await SecureStore.getItemAsync(realtimeDeviceIdKey);
+        if (storedId && realtimeDeviceIdPattern.test(storedId)) return storedId;
+
+        const deviceId = Crypto.randomUUID();
+        if (Platform.OS === 'web') {
+          if (typeof localStorage === 'undefined') throw new Error('Browser storage is unavailable.');
+          localStorage.setItem(realtimeDeviceIdKey, deviceId);
+        } else {
+          await SecureStore.setItemAsync(realtimeDeviceIdKey, deviceId);
+        }
+        return deviceId;
+      } catch (error) {
+        console.warn('Impossible de conserver l’identifiant de cet appareil pour le temps réel.', error);
+        return Crypto.randomUUID();
+      }
+    })();
+  }
+  return realtimeDeviceIdPromise;
+}
 
 class RealtimeSocketManager {
   private readonly connections = new Map<string, InboxConnection>();
@@ -94,9 +136,11 @@ class RealtimeSocketManager {
       connection = {
         userId,
         accessToken,
-        deviceId: createRealtimeDeviceId(),
+        deviceId: '',
         subscribers: new Set(),
+        connecting: false,
         retryAttempt: 0,
+        reconnectCount: 0,
         generation: 0,
         cursor: 0,
         status: 'offline',
@@ -108,11 +152,19 @@ class RealtimeSocketManager {
       this.connections.set(userId, connection);
     } else if (connection.accessToken !== accessToken) {
       connection.accessToken = accessToken;
-      this.disconnect(connection, false);
     }
-    const subscriber = { onEvent, onStatus };
+    const subscriber: Subscriber = {
+      onEvent,
+      onStatus: (status) => {
+        try {
+          onStatus?.(status);
+        } catch (error) {
+          console.error('Impossible de mettre à jour l’état de la connexion temps réel.', error);
+        }
+      },
+    };
     connection.subscribers.add(subscriber);
-    onStatus?.(connection.status);
+    subscriber.onStatus?.(connection.status);
     for (const [presenceUserId, presence] of this.presenceStates) {
       void Promise.resolve(onEvent({
         type: 'presence',
@@ -126,11 +178,16 @@ class RealtimeSocketManager {
     return () => {
       connection?.subscribers.delete(subscriber);
       if (connection?.subscribers.size === 0) {
-        this.disconnect(connection, true);
+        this.disconnect(connection, 'last-subscriber');
         this.connections.delete(userId);
         this.stopLifecycleListenersIfUnused();
       }
     };
+  }
+
+  updateAccessToken(userId: string, accessToken: string): void {
+    const connection = this.connections.get(userId);
+    if (connection) connection.accessToken = accessToken;
   }
 
   sendTyping(userId: string, conversationId: string, isTyping: boolean): void {
@@ -140,11 +197,15 @@ class RealtimeSocketManager {
       connection.status !== 'connected' ||
       connection.socket?.readyState !== WebSocket.OPEN
     ) return;
-    connection.socket.send(JSON.stringify({
-      type: 'typing',
-      isTyping,
-      conversationId,
-    }));
+    try {
+      connection.socket.send(JSON.stringify({
+        type: 'typing',
+        isTyping,
+        conversationId,
+      }));
+    } catch (error) {
+      console.warn('Le signal de saisie n’a pas pu être envoyé.', error);
+    }
   }
 
   sendReceipt(
@@ -153,6 +214,7 @@ class RealtimeSocketManager {
     throughMessageId: string,
     throughSeq: number | undefined,
     status: 'delivered' | 'read',
+    source: 'websocket' | 'resync' = 'websocket',
   ): boolean {
     const connection = this.connections.get(userId);
     if (
@@ -166,6 +228,7 @@ class RealtimeSocketManager {
       throughMessageId,
       throughSeq,
       status,
+      source,
     });
     return true;
   }
@@ -175,6 +238,7 @@ class RealtimeSocketManager {
     conversationId: string,
     clientMessageId: string,
     text: string,
+    clientStartedAt?: number,
   ): Promise<ConversationMessage | null> {
     const connection = this.connections.get(userId);
     const socket = connection?.socket;
@@ -185,32 +249,60 @@ class RealtimeSocketManager {
     ) return Promise.resolve(null);
 
     const existing = connection.pendingMessageSends.get(clientMessageId);
-    if (existing) {
-      clearTimeout(existing.timer);
-      existing.resolve(null);
-    }
+    if (existing) return existing.promise;
 
-    return new Promise((resolve) => {
-      const sentAt = performance.now();
-      const timer = setTimeout(() => {
-        connection.pendingMessageSends.delete(clientMessageId);
-        resolve(null);
-      }, 800);
-      connection.pendingMessageSends.set(clientMessageId, { resolve, timer, sentAt });
-      try {
-        socket.send(JSON.stringify({
-          type: 'send_message',
-          conversationId,
-          clientMessageId,
-          text,
-        }));
-      } catch (error) {
-        clearTimeout(timer);
-        connection.pendingMessageSends.delete(clientMessageId);
-        resolve(null);
-        console.warn('Le message temps réel n’a pas pu être émis ; le repli HTTP sera utilisé.', error);
-      }
+    let resolvePending: PendingMessageSend['resolve'] = () => {};
+    let rejectPending: PendingMessageSend['reject'] = () => {};
+    const promise = new Promise<ConversationMessage | null>((resolve, reject) => {
+      resolvePending = resolve;
+      rejectPending = reject;
     });
+    connection.pendingMessageSends.set(clientMessageId, {
+      resolve: resolvePending,
+      reject: rejectPending,
+      promise,
+      clientStartedAt,
+    });
+    const pending = connection.pendingMessageSends.get(clientMessageId);
+    if (pending) {
+      pending.timeout = setTimeout(() => {
+        if (connection.pendingMessageSends.get(clientMessageId) !== pending) return;
+        connection.pendingMessageSends.delete(clientMessageId);
+        pending.resolve(null);
+        if (connection.socket === socket && socket.readyState === WebSocket.OPEN) {
+          connection.closeInitiator = 'message-ack-timeout';
+          socket.close(4000, 'Message acknowledgement timeout');
+        }
+      }, messageAckTimeout);
+    }
+    try {
+      socket.send(JSON.stringify({
+        type: 'send_message',
+        conversationId,
+        clientMessageId,
+        text,
+      }));
+      const clientSentAt = performance.now();
+      const pending = connection.pendingMessageSends.get(clientMessageId);
+      if (pending) {
+        pending.clientSentAt = clientSentAt;
+        if (clientStartedAt !== undefined) {
+          console.info('message_send_client_timing', {
+            clientMessageId,
+            t0: clientStartedAt,
+            t1: clientSentAt,
+            appToSocketMs: clientSentAt - clientStartedAt,
+          });
+        }
+      }
+    } catch (error) {
+      const pending = connection.pendingMessageSends.get(clientMessageId);
+      if (pending?.timeout) clearTimeout(pending.timeout);
+      connection.pendingMessageSends.delete(clientMessageId);
+      resolvePending(null);
+      console.warn('Le message temps réel n’a pas pu être émis ; le repli HTTP sera utilisé.', error);
+    }
+    return promise;
   }
 
   private startLifecycleListeners(): void {
@@ -259,10 +351,14 @@ class RealtimeSocketManager {
     if (this.networkAvailable === available) return;
     this.networkAvailable = available;
     for (const connection of this.connections.values()) {
-      if (available) void this.connect(connection);
+      if (available) this.resumeConnection(connection);
       else {
+        this.clearHeartbeat(connection);
+        if (!connection.socket) {
+          connection.generation += 1;
+          connection.connectAbortController?.abort();
+        }
         this.notifyStatus(connection, 'offline');
-        this.disconnect(connection, false);
       }
     }
   }
@@ -271,10 +367,14 @@ class RealtimeSocketManager {
     if (this.appIsActive === active) return;
     this.appIsActive = active;
     for (const connection of this.connections.values()) {
-      if (active) void this.connect(connection);
+      if (active) this.resumeConnection(connection);
       else {
+        this.clearHeartbeat(connection);
+        if (!connection.socket) {
+          connection.generation += 1;
+          connection.connectAbortController?.abort();
+        }
         this.notifyStatus(connection, 'offline');
-        this.disconnect(connection, false);
       }
     }
   }
@@ -285,57 +385,149 @@ class RealtimeSocketManager {
       !this.networkAvailable ||
       !this.appIsActive ||
       connection.socket ||
+      connection.connecting ||
       connection.retryTimer
     ) return;
 
+    connection.connecting = true;
     const generation = ++connection.generation;
+    const controller = new AbortController();
+    connection.connectAbortController = controller;
     this.notifyStatus(connection, 'connecting');
     try {
       connection.cursor = await getRealtimeCursor(connection.userId, 'inbox');
-      const socket = await openInboxSocket(connection.accessToken, connection.deviceId);
-      if (generation !== connection.generation || !connection.subscribers.size) {
+      if (!this.isConnectionAttemptCurrent(connection, generation, controller)) return;
+      if (!connection.deviceId) connection.deviceId = await getRealtimeDeviceId();
+      if (!this.isConnectionAttemptCurrent(connection, generation, controller)) return;
+      const socket = await openInboxSocket(
+        connection.accessToken,
+        connection.deviceId,
+        controller.signal,
+      );
+      if (!this.isConnectionAttemptCurrent(connection, generation, controller)) {
         socket.close(1000, 'Realtime subscription ended');
         return;
       }
       connection.socket = socket;
+      connection.connectionId = Crypto.randomUUID();
       socket.onopen = () => {
         if (connection.socket !== socket) return;
+        connection.connectedAt = Date.now();
+        connection.closeInitiator = undefined;
         connection.lastPongAt = Date.now();
-        socket.send(JSON.stringify({
-          type: 'hello',
-          protocolVersion: 2,
-          deviceId: connection.deviceId,
-          lastCursor: connection.cursor,
-        }));
-        this.scheduleHeartbeat(connection, socket);
+        try {
+          socket.send(JSON.stringify({
+            type: 'hello',
+            protocolVersion: 2,
+            deviceId: connection.deviceId,
+            connectionId: connection.connectionId,
+            lastCursor: connection.cursor,
+          }));
+          this.scheduleHeartbeat(connection, socket);
+        } catch (error) {
+          console.error('Le handshake applicatif WebSocket a échoué.', error);
+          connection.closeInitiator = 'client-handshake-error';
+          socket.close(1011, 'Realtime hello failed');
+        }
       };
       socket.onmessage = (message) => {
         if (connection.socket !== socket) return;
         if (message.data === 'pong') {
           connection.lastPongAt = Date.now();
+          if (connection.status !== 'connected') {
+            connection.retryAttempt = 0;
+            this.notifyStatus(connection, 'connected');
+            this.flushPendingReceipts(connection);
+          }
+          return;
+        }
+        let isMessageAck = false;
+        if (typeof message.data === 'string') {
+          try {
+            const payload: unknown = JSON.parse(message.data);
+            isMessageAck = typeof payload === 'object'
+              && payload !== null
+              && 'type' in payload
+              && payload.type === 'message_ack';
+          } catch (error) {
+            if (!(error instanceof SyntaxError)) throw error;
+          }
+        }
+        if (isMessageAck) {
+          void this.handleMessage(connection, socket, String(message.data)).catch((error: unknown) => {
+            console.error('Impossible de traiter l’accusé WebSocket du message.', error);
+          });
           return;
         }
         connection.incoming = connection.incoming
           .then(() => this.handleMessage(connection, socket, String(message.data)))
-          .catch((error: unknown) => {
+          .catch(async (error: unknown) => {
             console.error('Impossible de traiter un événement temps réel.', error);
-            socket.close(1011, 'Realtime event processing failed');
+            try {
+              await this.recoverFromSync(connection);
+            } catch (syncError) {
+              console.error('La reprise HTTP après un événement temps réel invalide a échoué.', syncError);
+            }
           });
       };
       socket.onerror = () => {
         if (connection.socket === socket) this.notifyStatus(connection, 'offline');
       };
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         if (connection.socket !== socket) return;
+        const closedAt = Date.now();
+        if (![1000, 1001, 4001, 4002, 4003].includes(event.code)) {
+          console.warn('La connexion temps réel a été fermée de façon inattendue.', {
+            connectionId: connection.connectionId,
+            code: event.code,
+            reason: event.reason,
+            wasClean: event.wasClean,
+            initiatedBy: connection.closeInitiator ?? (event.wasClean ? 'peer' : 'transport'),
+            lifetimeMs: connection.connectedAt ? closedAt - connection.connectedAt : undefined,
+            reconnectCount: connection.reconnectCount,
+          });
+        }
         connection.socket = undefined;
+        connection.connectionId = undefined;
+        connection.connectedAt = undefined;
+        connection.closeInitiator = undefined;
         this.clearHeartbeat(connection);
+        this.resolvePendingMessageSends(connection);
         this.notifyStatus(connection, 'offline');
         this.scheduleReconnect(connection);
       };
     } catch (error) {
-      console.error('Impossible d’ouvrir le flux temps réel.', error);
-      if (generation === connection.generation) this.scheduleReconnect(connection);
+      if (!controller.signal.aborted) {
+        console.error('Impossible d’ouvrir le flux temps réel.', error);
+        if (generation === connection.generation) this.scheduleReconnect(connection);
+      }
+    } finally {
+      connection.connecting = false;
+      if (connection.connectAbortController === controller) {
+        connection.connectAbortController = undefined;
+      }
+      if (
+        generation !== connection.generation &&
+        connection.subscribers.size &&
+        this.networkAvailable &&
+        this.appIsActive &&
+        !connection.socket
+      ) {
+        void this.connect(connection);
+      }
     }
+  }
+
+  private isConnectionAttemptCurrent(
+    connection: InboxConnection,
+    generation: number,
+    controller: AbortController,
+  ): boolean {
+    return generation === connection.generation
+      && !controller.signal.aborted
+      && connection.subscribers.size > 0
+      && this.networkAvailable
+      && this.appIsActive;
   }
 
   private async handleMessage(
@@ -356,7 +548,17 @@ class RealtimeSocketManager {
     }
     const event = parseConversationSocketEvent(payload);
     if (!event) {
-      throw new Error('Le serveur a envoyé un événement temps réel au format inattendu.');
+      const eventType = typeof payload === 'object'
+        && payload !== null
+        && 'type' in payload
+        && typeof payload.type === 'string'
+        ? payload.type
+        : 'unknown';
+      console.warn('Événement temps réel non reconnu; reprise de synchronisation demandée.', {
+        eventType,
+      });
+      await this.recoverFromSync(connection);
+      return;
     }
 
     if (event.type === 'ready') {
@@ -379,6 +581,11 @@ class RealtimeSocketManager {
     }
     if (event.type === 'pong') {
       connection.lastPongAt = Date.now();
+      if (connection.status !== 'connected') {
+        connection.retryAttempt = 0;
+        this.notifyStatus(connection, 'connected');
+        this.flushPendingReceipts(connection);
+      }
       return;
     }
     if (event.type === 'clock') {
@@ -386,20 +593,44 @@ class RealtimeSocketManager {
       return;
     }
     if (event.type === 'message_ack') {
-      const pending = connection.pendingMessageSends.get(event.data.clientMessageId);
-      if (pending) {
-        clearTimeout(pending.timer);
-        connection.pendingMessageSends.delete(event.data.clientMessageId);
-        console.info('message_send_client_timing', {
-          clientMessageId: event.data.clientMessageId,
-          websocketRoundTripMs: Math.round(performance.now() - pending.sentAt),
-          serverReceivedAt: event.data.serverReceivedAt,
-          acknowledgedAt: event.data.acknowledgedAt,
-          serverTimings: event.data.timings,
-        });
-        pending.resolve(event.data.message);
+      const clientMessageId = event.data.clientMessageId ?? event.data.message.clientMessageId;
+      if (clientMessageId) {
+        const pending = connection.pendingMessageSends.get(clientMessageId);
+        if (pending) {
+          connection.pendingMessageSends.delete(clientMessageId);
+          if (pending.timeout) clearTimeout(pending.timeout);
+          if (pending.clientStartedAt !== undefined) {
+            const receivedAt = performance.now();
+            console.info('message_send_client_timing', {
+              clientMessageId,
+              t0: pending.clientStartedAt,
+              t1: pending.clientSentAt,
+              t4: receivedAt,
+              serverReceivedAt: event.data.serverReceivedAt,
+              serverAcknowledgedAt: event.data.acknowledgedAt,
+              serverProcessingMs: event.data.acknowledgedAt - event.data.serverReceivedAt,
+              clientRoundTripMs: pending.clientSentAt === undefined
+                ? undefined
+                : receivedAt - pending.clientSentAt,
+            });
+          }
+          pending.resolve(event.data.message);
+        }
       }
-      await Promise.all([...connection.subscribers].map(({ onEvent }) => onEvent(event)));
+      await this.dispatchEvent(connection, event);
+      return;
+    }
+    if (event.type === 'error') {
+      const clientMessageId = event.data.clientMessageId;
+      const pending = clientMessageId
+        ? connection.pendingMessageSends.get(clientMessageId)
+        : undefined;
+      if (pending && clientMessageId) {
+        connection.pendingMessageSends.delete(clientMessageId);
+        if (pending.timeout) clearTimeout(pending.timeout);
+        pending.reject(new Error(event.data.message));
+      }
+      await this.dispatchEvent(connection, event);
       return;
     }
     if (event.type === 'receipt_ack') {
@@ -431,14 +662,6 @@ class RealtimeSocketManager {
     }
 
     if (
-      event.type === 'message'
-      || event.type === 'group_updated'
-      || event.type === 'conversation_state_changed'
-      || event.type === 'conversation_restored'
-    ) {
-      await applyRealtimeConversationEvent(event, connection.userId, connection.accessToken);
-    }
-    if (
       event.type === 'message' &&
       event.data.senderId !== connection.userId &&
       typeof event.data.seq === 'number' &&
@@ -449,7 +672,17 @@ class RealtimeSocketManager {
         throughMessageId: event.data.id,
         throughSeq: event.data.seq,
         status: 'delivered',
+        source: 'websocket',
       });
+    }
+
+    if (
+      event.type === 'message'
+      || event.type === 'group_updated'
+      || event.type === 'conversation_state_changed'
+      || event.type === 'conversation_restored'
+    ) {
+      await applyRealtimeConversationEvent(event, connection.userId, connection.accessToken);
     }
     if (event.type === 'presence') {
       const previous = this.presenceStates.get(event.data.userId);
@@ -467,7 +700,7 @@ class RealtimeSocketManager {
     if (event.type === 'story_feed_changed' || event.type === 'blocks_updated') {
       wakeSync();
     }
-    await Promise.all([...connection.subscribers].map(({ onEvent }) => onEvent(event)));
+    await this.dispatchEvent(connection, event);
     if (event.sequence !== undefined) {
       connection.cursor = Math.max(connection.cursor, event.sequence);
       await advanceRealtimeCursor(connection.userId, 'inbox', connection.cursor);
@@ -493,6 +726,7 @@ class RealtimeSocketManager {
             throughMessageId: event.data.id,
             throughSeq: event.data.seq,
             status: 'delivered',
+            source: 'resync',
           });
         }
       }
@@ -518,7 +752,7 @@ class RealtimeSocketManager {
     connection.receiptTimer = setTimeout(() => {
       connection.receiptTimer = undefined;
       this.flushPendingReceipts(connection);
-    }, 150);
+    }, 0);
   }
 
   private flushPendingReceipts(connection: InboxConnection): void {
@@ -539,6 +773,7 @@ class RealtimeSocketManager {
           throughMessageId: receipt.throughMessageId,
           throughSeq: receipt.throughSeq,
           status: receipt.status,
+          source: receipt.source,
         }));
         connection.pendingReceipts.set(key, { ...receipt, lastSentAt: Date.now() });
       } catch (error) {
@@ -556,12 +791,16 @@ class RealtimeSocketManager {
 
   private sendAck(socket: WebSocket, eventId: string, sequence: number): void {
     if (socket.readyState !== WebSocket.OPEN) return;
-    socket.send(JSON.stringify({
-      type: 'ack',
-      protocolVersion: 2,
-      eventId,
-      sequence,
-    }));
+    try {
+      socket.send(JSON.stringify({
+        type: 'ack',
+        protocolVersion: 2,
+        eventId,
+        sequence,
+      }));
+    } catch (error) {
+      console.warn('Un accusé de réception temps réel n’a pas pu être envoyé.', error);
+    }
   }
 
   private scheduleHeartbeat(connection: InboxConnection, socket: WebSocket): void {
@@ -569,10 +808,18 @@ class RealtimeSocketManager {
     connection.heartbeatTimer = setTimeout(() => {
       if (connection.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
       if (Date.now() - connection.lastPongAt > heartbeatTimeout) {
+        connection.closeInitiator = 'heartbeat-timeout';
         socket.close(4000, 'Heartbeat timeout');
         return;
       }
-      socket.send('ping');
+      try {
+        socket.send('ping');
+      } catch (error) {
+        console.warn('Le ping temps réel n’a pas pu être envoyé.', error);
+        connection.closeInitiator = 'heartbeat-send-error';
+        socket.close(1011, 'Heartbeat send failed');
+        return;
+      }
       this.scheduleHeartbeat(connection, socket);
     }, heartbeatInterval);
   }
@@ -588,14 +835,17 @@ class RealtimeSocketManager {
     const cap = Math.min(1000 * 2 ** connection.retryAttempt, maximumReconnectDelay);
     const delay = Math.floor(cap * (0.5 + Math.random() * 0.5));
     connection.retryAttempt += 1;
+    connection.reconnectCount += 1;
     connection.retryTimer = setTimeout(() => {
       connection.retryTimer = undefined;
       void this.connect(connection);
     }, delay);
   }
 
-  private disconnect(connection: InboxConnection, dispose: boolean): void {
+  private disconnect(connection: InboxConnection, initiatedBy: string): void {
     connection.generation += 1;
+    connection.connectAbortController?.abort();
+    connection.connectAbortController = undefined;
     if (connection.retryTimer) clearTimeout(connection.retryTimer);
     connection.retryTimer = undefined;
     if (connection.receiptTimer) clearTimeout(connection.receiptTimer);
@@ -604,22 +854,68 @@ class RealtimeSocketManager {
       connection.pendingReceipts.set(key, { ...receipt, lastSentAt: undefined });
     }
     this.clearHeartbeat(connection);
-    for (const [clientMessageId, pending] of connection.pendingMessageSends) {
-      clearTimeout(pending.timer);
-      pending.resolve(null);
-      connection.pendingMessageSends.delete(clientMessageId);
-    }
+    this.resolvePendingMessageSends(connection);
     const socket = connection.socket;
-    connection.socket = undefined;
     if (socket && socket.readyState < WebSocket.CLOSING) {
-      socket.close(1000, dispose ? 'Realtime subscription ended' : 'Realtime connection paused');
+      connection.closeInitiator = initiatedBy;
+      socket.close(1000, 'Realtime subscription ended');
     }
   }
 
-  private notifyStatus(connection: InboxConnection, status: ConnectionStatus): void {
+  private resolvePendingMessageSends(connection: InboxConnection): void {
+    for (const [clientMessageId, pending] of connection.pendingMessageSends) {
+      if (pending.timeout) clearTimeout(pending.timeout);
+      pending.resolve(null);
+      connection.pendingMessageSends.delete(clientMessageId);
+    }
+  }
+
+  private async dispatchEvent(
+    connection: InboxConnection,
+    event: ConversationSocketEvent,
+  ): Promise<void> {
+    await Promise.all([...connection.subscribers].map(async ({ onEvent }) => {
+      try {
+        await onEvent(event);
+      } catch (error) {
+        console.error('Un abonné temps réel n’a pas pu traiter un événement.', error);
+      }
+    }));
+  }
+
+  private resumeConnection(connection: InboxConnection): void {
+    if (!connection.subscribers.size || !this.networkAvailable || !this.appIsActive) return;
+    const socket = connection.socket;
+    if (!socket) {
+      void this.connect(connection);
+      return;
+    }
+    if (socket.readyState !== WebSocket.OPEN) return;
+    if (Date.now() - connection.lastPongAt > heartbeatTimeout) {
+      connection.closeInitiator = 'resume-heartbeat-timeout';
+      socket.close(4000, 'Heartbeat timeout after resume');
+      return;
+    }
+    try {
+      socket.send('ping');
+      this.scheduleHeartbeat(connection, socket);
+    } catch (error) {
+      console.warn('Le ping de reprise temps réel a échoué.', error);
+      connection.closeInitiator = 'resume-ping-error';
+      socket.close(1011, 'Heartbeat resume failed');
+    }
+  }
+
+  private notifyStatus(connection: InboxConnection, status: RealtimeConnectionStatus): void {
     if (connection.status === status) return;
     connection.status = status;
-    for (const subscriber of connection.subscribers) subscriber.onStatus?.(status);
+    for (const subscriber of connection.subscribers) {
+      try {
+        subscriber.onStatus?.(status);
+      } catch (error) {
+        console.error('Un abonné temps réel n’a pas pu recevoir l’état de connexion.', error);
+      }
+    }
   }
 }
 

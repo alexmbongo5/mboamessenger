@@ -40,5 +40,22 @@
   "noConversations": "Aucune discussion disponible",
   "official": "Mboa Messenger",
   "videoDurationLimit": "La vidéo doit durer 3 minutes ou moins.",
-  "mediaSizeLimit": "Ce média dépasse la taille maximale autorisée."
+  "mediaSizeLimit": "Ce média dépasse la taille maximale autorisée.",
+  "mediaUnavailable": "Impossible de charger ce média.",
+  "mediaOffline": "Ce média n’est pas disponible hors ligne.",
+  "shareNow": "Partager maintenant",
+  "shareWithComment": "Partager avec un commentaire",
+  "shareToStory": "Partager dans ma story",
+  "sendToConversation": "Envoyer dans une discussion",
+  "copyLink": "Copier le lien",
+  "shareSystem": "Partager vers une autre application",
+  "shareCommentPlaceholder": "Ajouter un commentaire au partage",
+  "storyCaptionPlaceholder": "Ajouter du texte à ta story (facultatif)",
+  "publish": "Publier",
+  "sharedToFeed": "Partagé sur ton fil",
+  "sharedToStory": "Ajouté à ta story",
+  "shareQueued": "Partage enregistré en attente d’envoi",
+  "storyShareQueued": "Story enregistrée en attente d’envoi",
+  "originalUnavailable": "Cette publication n’est plus disponible",
+  "sharedBy": "a partagé une publication"
 }

@@ -103,7 +103,7 @@ export type StoryPublishOutboxItem = {
   id: string;
   userId: string;
   story: Story;
-  media: {
+  media?: {
     type: 'photo' | 'video';
     uri: string;
     thumbnailUri?: string;
@@ -126,7 +126,7 @@ export type StoryPublishOutboxItem = {
 export type PostOutboxItem = {
   id: string;
   userId: string;
-  kind: 'create' | 'like' | 'comment' | 'delete';
+  kind: 'create' | 'like' | 'comment' | 'delete' | 'share';
   postId?: string;
   liked?: boolean;
   body?: string;
@@ -366,6 +366,25 @@ async function getSqlite(): Promise<SQLiteDatabase> {
           );
           CREATE INDEX story_publish_outbox_order ON story_publish_outbox(user_id, created_at, id);
           PRAGMA user_version = 7;
+        `);
+      }
+      if ((version?.user_version ?? 0) < 8) {
+        await database.execAsync(`
+          CREATE TABLE post_outbox_next (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('create', 'like', 'comment', 'delete', 'share')),
+            payload TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at INTEGER NOT NULL DEFAULT 0
+          );
+          INSERT INTO post_outbox_next (id, user_id, kind, payload, created_at, attempts, next_attempt_at)
+          SELECT id, user_id, kind, payload, created_at, attempts, next_attempt_at FROM post_outbox;
+          DROP TABLE post_outbox;
+          ALTER TABLE post_outbox_next RENAME TO post_outbox;
+          CREATE INDEX post_outbox_order ON post_outbox(user_id, created_at, id);
+          PRAGMA user_version = 8;
         `);
       }
       return database;
@@ -1925,6 +1944,7 @@ export async function acknowledgeQueuedMessage(
   clientMessageId: string,
   serverMessage: ConversationMessage,
   mediaIds: string[] = [],
+  notify = true,
 ): Promise<void> {
   const existing = (await getLocalMessages(serverMessage.conversationId))
     .find((message) => message.id === clientMessageId);
@@ -1990,7 +2010,7 @@ export async function acknowledgeQueuedMessage(
   for (const media of existing?.pendingImages ?? []) await removePendingImage(media.uri);
   if (existing?.pendingVideo) await removePendingVideo(existing.pendingVideo);
   if (existing?.pendingDocument) await removePendingDocument(existing.pendingDocument);
-  notifyChanged();
+  if (notify) notifyChanged();
 }
 
 export async function applySyncEvents(events: SyncEvent[]): Promise<void> {
@@ -2365,8 +2385,8 @@ export async function removeStoryPublishOutbox(storyId: string): Promise<void> {
       transaction.onerror = () => reject(transaction.error ?? new Error('Impossible de retirer la story de la file locale.'));
     });
   }
-  if (item?.media.type === 'photo') await removePendingImage(item.media.uri);
-  if (item?.media.type === 'video') {
+  if (item?.media?.type === 'photo') await removePendingImage(item.media.uri);
+  if (item?.media?.type === 'video') {
     await removePendingVideo({
       uri: item.media.uri,
       thumbnailUri: item.media.thumbnailUri ?? '',
@@ -2378,7 +2398,7 @@ export async function removeStoryPublishOutbox(storyId: string): Promise<void> {
       durationSeconds: item.media.durationSeconds,
     });
   }
-  if (item?.story.localMediaUri && item.story.localMediaUri !== item.media.uri) {
+  if (item?.story.localMediaUri && item.story.localMediaUri !== item.media?.uri) {
     if (item.story.type === 'photo') await removePendingImage(item.story.localMediaUri);
     if (item.story.type === 'video') {
       await removePendingVideo({ uri: item.story.localMediaUri, thumbnailUri: '' });
@@ -2512,8 +2532,8 @@ export async function getLocalStoryFeed(viewerId: string): Promise<StoryFeed> {
     ...item.story,
     mediaUrl: null,
     thumbnailUrl: null,
-    localMediaUri: item.media.uri,
-    localThumbnailUri: item.media.thumbnailUri,
+    localMediaUri: item.media?.uri,
+    localThumbnailUri: item.media?.thumbnailUri,
     uploadState: item.status,
     uploadProgress: item.progress,
     uploadError: item.lastError,

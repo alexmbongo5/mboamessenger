@@ -10,7 +10,9 @@ export type Bindings = {
   ANDROID_SHA256_CERT_FINGERPRINT?: string;
   ANDROID_DOWNLOAD_URL?: string;
   IOS_APP_STORE_URL?: string;
+  IOS_TEAM_ID?: string;
   EXPO_ACCESS_TOKEN?: string;
+  DELIVERY_RECEIPT_SECRET?: string;
   MESSAGE_DELETE_WINDOW_MS?: string;
   CONVERSATIONS?: DurableObjectNamespace;
 };

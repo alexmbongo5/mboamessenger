@@ -113,6 +113,33 @@ export async function recordConversationReceipt(
   return result.recorded;
 }
 
+export async function scheduleMessageDeliveryPush(
+  env: WorkerBindings,
+  input: {
+    conversationId: string;
+    messageId: string;
+    senderId: string;
+    sequence: number;
+    type: string;
+    text: string;
+  },
+): Promise<void> {
+  const id = env.CONVERSATIONS.idFromName(input.conversationId);
+  const response = await env.CONVERSATIONS.get(id, { locationHint: 'afr' }).fetch(
+    new Request(
+      `https://conversation-hub/api/conversations/${encodeURIComponent(input.conversationId)}/queue-delivery-push`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      },
+    ),
+  );
+  if (response.status !== 202) {
+    throw new Error(`The message delivery push could not be queued (${response.status}).`);
+  }
+}
+
 export async function reserveConversationMessageSequence(
   env: WorkerBindings,
   conversationId: string,

@@ -79,7 +79,8 @@ export async function syncPushRegistration(
   }
   const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
   const previousToken = await SecureStore.getItemAsync(tokenStorageKey);
-  await pushApi.register(token, {
+  if (Platform.OS !== 'android' && Platform.OS !== 'ios') return;
+  await pushApi.register(token, Platform.OS, {
     showPreview: preferences.showPreview,
     sound: preferences.sound,
     vibration: preferences.vibration,

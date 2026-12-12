@@ -36,6 +36,7 @@ const clientSocketMessageSchema = z.discriminatedUnion('type', [
     throughMessageId: z.string().min(1).max(100),
     throughSeq: z.number().int().positive().safe(),
     status: z.enum(['delivered', 'read']),
+    source: z.enum(['websocket', 'resync']).optional(),
   }),
   z.object({
     type: z.literal('typing'),
@@ -46,6 +47,7 @@ const clientSocketMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('hello'),
     protocolVersion: z.literal(2),
     deviceId: z.string().uuid(),
+    connectionId: z.string().uuid().optional(),
     lastCursor: z.number().int().nonnegative().safe(),
   }),
   z.object({
@@ -67,6 +69,9 @@ type SocketAttachment = {
   lastAcknowledgedSequence: number;
   rateWindowStartedAt: number;
   rateMessageCount: number;
+  connectionId?: string;
+  clientConnectionId?: string;
+  closeInitiator?: string;
   conversationId?: string;
 };
 
@@ -140,6 +145,15 @@ const inboxEventSchema = z.discriminatedUnion('type', [
       sharedPostId: z.string().nullable().optional(),
       status: z.enum(['sent', 'delivered', 'read']).optional(),
       listened: z.boolean().optional(),
+    }),
+  }),
+  z.object({
+    type: z.literal('message_status'),
+    data: z.object({
+      conversationId: z.string().min(1),
+      messageId: z.string().min(1),
+      clientMessageId: z.string().uuid(),
+      status: z.literal('failed'),
     }),
   }),
   z.object({
@@ -285,6 +299,7 @@ function isDurableEvent(event: InboxEvent): boolean {
 
 export class ConversationHub {
   private flushPromise?: Promise<void>;
+  private senderMessageFlushPromise?: Promise<void>;
 
   constructor(
     private readonly state: DurableObjectState,
@@ -296,6 +311,25 @@ export class ConversationHub {
         event_id TEXT NOT NULL UNIQUE,
         event_json TEXT NOT NULL,
         created_at INTEGER NOT NULL
+      )
+    `);
+    this.state.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS delivery_receipt_rate_limits (
+        user_id TEXT PRIMARY KEY,
+        window_started_at INTEGER NOT NULL,
+        request_count INTEGER NOT NULL
+      )
+    `);
+    this.state.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS pending_delivery_pushes (
+        message_id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL,
+        sender_id TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
+        message_type TEXT NOT NULL,
+        body TEXT NOT NULL,
+        due_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0
       )
     `);
     this.state.storage.sql.exec(`
@@ -324,6 +358,19 @@ export class ConversationHub {
         created_at TEXT NOT NULL,
         blocked_peer_id TEXT,
         state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'persisted')),
+        attempts INTEGER NOT NULL DEFAULT 0
+      )
+    `);
+    this.state.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS sender_message_outbox (
+        sender_order INTEGER PRIMARY KEY AUTOINCREMENT,
+        client_message_id TEXT NOT NULL UNIQUE,
+        conversation_id TEXT NOT NULL,
+        message_id TEXT NOT NULL UNIQUE,
+        sender_id TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'queued', 'failed')),
         attempts INTEGER NOT NULL DEFAULT 0
       )
     `);
@@ -428,6 +475,62 @@ export class ConversationHub {
       const recorded = await this.recordReceiptCursor(input.data);
       return Response.json({ recorded });
     }
+    if (request.method === 'POST' && url.pathname.endsWith('/record-signed-receipt')) {
+      const input = z.object({
+        version: z.literal(1),
+        conversationId: z.string().min(1).max(100),
+        messageId: z.string().min(1).max(100),
+        recipientId: z.string().min(1).max(100),
+        sequence: z.number().int().positive().safe(),
+        issuedAt: z.number().int().positive().safe(),
+        issuedAtMs: z.number().int().positive().safe(),
+        expiresAt: z.number().int().positive().safe(),
+        channel: z.enum(['android_data', 'ios_extension', 'ios_silent']),
+      }).safeParse(await request.json().catch((error: unknown) => {
+        if (error instanceof SyntaxError) return null;
+        throw error;
+      }));
+      if (
+        !input.success ||
+        url.pathname !== `/api/conversations/${encodeURIComponent(input.data.conversationId)}/record-signed-receipt`
+      ) {
+        return new Response('Invalid signed message receipt.', { status: 400 });
+      }
+      if (!this.consumeDeliveryReceiptRateLimit(input.data.recipientId)) {
+        return new Response('Receipt rate limit exceeded.', { status: 429 });
+      }
+      const recorded = await this.recordReceiptCursor({
+        conversationId: input.data.conversationId,
+        userId: input.data.recipientId,
+        throughMessageId: input.data.messageId,
+        throughSeq: input.data.sequence,
+        status: 'delivered',
+        source: input.data.channel,
+        issuedAtMs: input.data.issuedAtMs,
+      });
+      return Response.json({ recorded });
+    }
+    if (request.method === 'POST' && url.pathname.endsWith('/queue-delivery-push')) {
+      const input = z.object({
+        conversationId: z.string().min(1).max(100),
+        messageId: z.string().min(1).max(100),
+        senderId: z.string().min(1).max(100),
+        sequence: z.number().int().positive().safe(),
+        type: z.string().min(1).max(40),
+        text: z.string().max(4000),
+      }).safeParse(await request.json().catch((error: unknown) => {
+        if (error instanceof SyntaxError) return null;
+        throw error;
+      }));
+      if (
+        !input.success ||
+        url.pathname !== `/api/conversations/${encodeURIComponent(input.data.conversationId)}/queue-delivery-push`
+      ) {
+        return new Response('Invalid delivery push request.', { status: 400 });
+      }
+      this.queueDeliveryPush(input.data);
+      return new Response(null, { status: 202 });
+    }
     if (request.method === 'POST' && url.pathname.endsWith('/cache-receipt-messages')) {
       const input = z.object({
         conversationId: z.string().min(1).max(100),
@@ -470,6 +573,8 @@ export class ConversationHub {
         conversationId: z.string().min(1).max(100),
         senderId: z.string().min(1).max(100),
         clientMessageId: z.string().uuid(),
+        messageId: z.string().uuid().optional(),
+        createdAt: z.string().datetime().optional(),
         text: z.string().trim().min(1).max(4000),
       }).safeParse(await request.json().catch((error: unknown) => {
         if (error instanceof SyntaxError) return null;
@@ -499,10 +604,12 @@ export class ConversationHub {
           ...timings,
         });
         return Response.json({
+          clientMessageId: input.data.clientMessageId,
           message: result.message,
           serverReceivedAt: receivedAt,
           acknowledgedAt,
           timings,
+          blocked: result.blocked,
         });
       } catch (error) {
         if (error instanceof RealtimeMessageError) {
@@ -613,7 +720,7 @@ export class ConversationHub {
           'userId' in attachment &&
           attachment.userId === input.data.userId
         ) {
-          socket.close(4001, 'Session expired');
+          this.closeSocket(socket, 4001, 'Session expired', 'session-revoked');
           closedSockets += 1;
         }
       }
@@ -640,7 +747,7 @@ export class ConversationHub {
           'conversationId' in attachment &&
           attachment.conversationId === input.data.conversationId
         ) {
-          socket.close(4003, 'Conversation access revoked');
+          this.closeSocket(socket, 4003, 'Conversation access revoked', 'membership-revoked');
           closedSockets += 1;
         }
       }
@@ -757,11 +864,24 @@ export class ConversationHub {
         && existing.userId === userId
         && !existing.conversationId;
     });
+    const activeDeviceSockets = this.state.getWebSockets(`device:${deviceId ?? ''}`);
+    for (const existingSocket of activeDeviceSockets) {
+      const existing = existingSocket.deserializeAttachment();
+      if (
+        existingSocket.readyState === WebSocket.OPEN &&
+        isSocketAttachment(existing) &&
+        existing.userId === userId &&
+        existing.conversationId === conversationId
+      ) {
+        this.closeSocket(existingSocket, 4002, 'Replaced by a newer device connection', 'same-device-replaced');
+      }
+    }
     const now = Date.now();
     const attachment: SocketAttachment = {
       userId,
       tokenVersion,
       deviceId: deviceId ?? crypto.randomUUID(),
+      connectionId: crypto.randomUUID(),
       connectedAt: now,
       protocolVersion: isV2 ? 2 : 1,
       handshakeComplete: !isV2,
@@ -805,13 +925,224 @@ export class ConversationHub {
   }
 
   async alarm(): Promise<void> {
-    if (this.flushPromise) return this.flushPromise;
-    this.flushPromise = this.flushPendingMessages();
-    try {
+    await this.flushSenderMessageOutbox();
+    if (this.flushPromise) {
       await this.flushPromise;
-    } finally {
-      this.flushPromise = undefined;
+    } else {
+      this.flushPromise = this.flushPendingMessages();
+      try {
+        await this.flushPromise;
+      } finally {
+        this.flushPromise = undefined;
+      }
     }
+    await this.flushPendingDeliveryPushes();
+  }
+
+  private async queueSenderMessage(input: {
+    conversationId: string;
+    senderId: string;
+    clientMessageId: string;
+    text: string;
+  }): Promise<{
+    message: Omit<PersistedTextMessage['message'], 'seq'> & { seq?: number };
+    writeMs: number;
+  }> {
+    const existing = this.state.storage.sql.exec<{
+      conversation_id: string;
+      message_id: string;
+      sender_id: string;
+      body: string;
+      created_at: string;
+      state: 'pending' | 'queued' | 'failed';
+    }>(
+      `SELECT conversation_id, message_id, sender_id, body, created_at, state
+       FROM sender_message_outbox WHERE client_message_id = ?`,
+      input.clientMessageId,
+    ).toArray()[0];
+
+    if (existing) {
+      if (
+        existing.conversation_id !== input.conversationId ||
+        existing.sender_id !== input.senderId ||
+        existing.body !== input.text
+      ) {
+        throw new RealtimeMessageError(
+          'IDEMPOTENCY_CONFLICT',
+          409,
+          'Cet identifiant de message a déjà été utilisé.',
+        );
+      }
+      if (existing.state === 'pending') {
+        await this.state.storage.setAlarm(Date.now() + 1000);
+      }
+      return {
+        message: {
+          id: existing.message_id,
+          conversationId: existing.conversation_id,
+          senderId: existing.sender_id,
+          text: existing.body,
+          createdAt: existing.created_at,
+          status: 'sent',
+          replyTo: null,
+          clientMessageId: input.clientMessageId,
+        },
+        writeMs: 0,
+      };
+    }
+
+    const startedAt = performance.now();
+    const messageId = crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    this.state.storage.sql.exec(
+      `INSERT INTO sender_message_outbox (
+         client_message_id, conversation_id, message_id, sender_id, body, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?)`,
+      input.clientMessageId,
+      input.conversationId,
+      messageId,
+      input.senderId,
+      input.text,
+      createdAt,
+    );
+    await this.state.storage.setAlarm(Date.now() + 1000);
+    return {
+      message: {
+        id: messageId,
+        conversationId: input.conversationId,
+        senderId: input.senderId,
+        text: input.text,
+        createdAt,
+        status: 'sent',
+        replyTo: null,
+        clientMessageId: input.clientMessageId,
+      },
+      writeMs: performance.now() - startedAt,
+    };
+  }
+
+  private async flushSenderMessageOutbox(): Promise<void> {
+    if (this.senderMessageFlushPromise) return this.senderMessageFlushPromise;
+    this.senderMessageFlushPromise = this.flushSenderMessageOutboxOnce();
+    try {
+      await this.senderMessageFlushPromise;
+    } finally {
+      this.senderMessageFlushPromise = undefined;
+    }
+  }
+
+  private async flushSenderMessageOutboxOnce(): Promise<void> {
+    const pending = this.state.storage.sql.exec<{
+      sender_order: number;
+      client_message_id: string;
+      conversation_id: string;
+      message_id: string;
+      sender_id: string;
+      body: string;
+      created_at: string;
+      attempts: number;
+    }>(
+      `SELECT sender_order, client_message_id, conversation_id, message_id, sender_id, body, created_at, attempts
+       FROM sender_message_outbox WHERE state = 'pending'
+       ORDER BY sender_order LIMIT 50`,
+    ).toArray();
+    if (!pending.length) return;
+
+    const namespace = this.env.CONVERSATIONS;
+    if (!namespace) throw new Error('The conversation Durable Object binding is unavailable.');
+    for (const queued of pending) {
+      try {
+        const response = await namespace.get(
+          namespace.idFromName(queued.conversation_id),
+          { locationHint: 'afr' },
+        ).fetch(new Request(
+          `https://conversation-hub/api/conversations/${encodeURIComponent(queued.conversation_id)}/queue-message`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              conversationId: queued.conversation_id,
+              senderId: queued.sender_id,
+              clientMessageId: queued.client_message_id,
+              messageId: queued.message_id,
+              createdAt: queued.created_at,
+              text: queued.body,
+            }),
+          },
+        ));
+        if (response.ok) {
+          const result = z.object({ blocked: z.boolean() }).safeParse(
+            await response.json().catch(() => null),
+          );
+          if (!result.success) {
+            throw new Error('The conversation Durable Object returned an invalid queued-message result.');
+          }
+          if (result.data.blocked) {
+            await this.broadcastEvent({
+              type: 'message_status',
+              eventId: `message-status:${queued.client_message_id}`,
+              data: {
+                conversationId: queued.conversation_id,
+                messageId: queued.message_id,
+                clientMessageId: queued.client_message_id,
+                status: 'failed',
+              },
+            });
+          }
+          this.state.storage.sql.exec(
+            `UPDATE sender_message_outbox SET state = 'queued'
+             WHERE client_message_id = ?`,
+            queued.client_message_id,
+          );
+          continue;
+        }
+        const permanentRejection = response.status >= 400
+          && response.status < 500
+          && ![408, 425, 429].includes(response.status);
+        if (permanentRejection) {
+          await this.broadcastEvent({
+            type: 'message_status',
+            eventId: `message-status:${queued.client_message_id}`,
+            data: {
+              conversationId: queued.conversation_id,
+              messageId: queued.message_id,
+              clientMessageId: queued.client_message_id,
+              status: 'failed',
+            },
+          });
+          this.state.storage.sql.exec(
+            `UPDATE sender_message_outbox SET state = 'failed'
+             WHERE client_message_id = ?`,
+            queued.client_message_id,
+          );
+          continue;
+        }
+        throw new Error(`The conversation Durable Object rejected the queued message (${response.status}).`);
+      } catch (error) {
+        this.state.storage.sql.exec(
+          `UPDATE sender_message_outbox SET attempts = attempts + 1
+           WHERE client_message_id = ?`,
+          queued.client_message_id,
+        );
+        await this.state.storage.setAlarm(
+          Date.now() + Math.min(60_000, 1000 * 2 ** Math.min(queued.attempts, 6)),
+        );
+        console.error('An acknowledged sender message is awaiting conversation processing.', {
+          clientMessageId: queued.client_message_id,
+          error,
+        });
+        return;
+      }
+    }
+
+    const remaining = this.state.storage.sql.exec<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM sender_message_outbox WHERE state = 'pending'`,
+    ).toArray()[0]?.count ?? 0;
+    if (remaining > 0) await this.state.storage.setAlarm(Date.now() + 1000);
+    this.state.storage.sql.exec(
+      `DELETE FROM sender_message_outbox
+       WHERE state != 'pending' AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')`,
+    );
   }
 
   private async flushPendingMessages(): Promise<void> {
@@ -836,13 +1167,27 @@ export class ConversationHub {
     if (pending.length) {
       for (const queued of pending) {
         try {
+          const persistenceStartedAt = performance.now();
           const persisted = await this.persistQueuedTextMessage(queued);
-          if (!persisted.blocked) await this.deliverPersistedTextMessage(persisted, queued.conversation_id);
+          const persistenceMs = performance.now() - persistenceStartedAt;
+          let deliveryMs = 0;
+          if (!persisted.blocked) {
+            const deliveryStartedAt = performance.now();
+            await this.deliverPersistedTextMessage(persisted, queued.conversation_id);
+            deliveryMs = performance.now() - deliveryStartedAt;
+          }
           this.state.storage.sql.exec(
             `UPDATE pending_messages SET state = 'persisted'
              WHERE client_message_id = ?`,
             queued.client_message_id,
           );
+          console.info('message_background_timing', {
+            clientMessageId: queued.client_message_id,
+            conversationId: queued.conversation_id,
+            policyAndD1Ms: persistenceMs,
+            deliveryMs,
+            blocked: persisted.blocked,
+          });
         } catch (error) {
           this.state.storage.sql.exec(
             `UPDATE pending_messages SET attempts = attempts + 1
@@ -945,6 +1290,8 @@ export class ConversationHub {
     throughMessageId: string;
     throughSeq?: number;
     status: 'delivered' | 'read';
+    source?: 'websocket' | 'resync' | 'android_data' | 'ios_extension' | 'ios_silent';
+    issuedAtMs?: number;
   }): Promise<boolean> {
     const recipients = this.getCachedConversationRecipients();
     const message = this.state.storage.sql.exec<{
@@ -966,6 +1313,13 @@ export class ConversationHub {
     const senderBlocked = this.getCachedBlockStatus(input.userId, message.sender_id);
     if (senderBlocked !== false) return false;
 
+    const previous = this.state.storage.sql.exec<{
+      delivered_seq: number;
+      read_seq: number;
+    }>(
+      'SELECT delivered_seq, read_seq FROM receipt_cursors WHERE user_id = ?',
+      input.userId,
+    ).toArray()[0] ?? { delivered_seq: 0, read_seq: 0 };
     const deliveredSeq = message.seq;
     const readSeq = input.status === 'read' ? message.seq : 0;
     this.state.storage.sql.exec(
@@ -982,8 +1336,45 @@ export class ConversationHub {
       readSeq,
       input.status === 'read' ? message.created_at : null,
     );
+    if (deliveredSeq > previous.delivered_seq || readSeq > previous.read_seq) {
+      console.info('message_delivery_receipt', {
+        channel: input.source ?? 'websocket',
+        pushToReceiptMs: input.issuedAtMs === undefined
+          ? undefined
+          : Math.max(0, Date.now() - input.issuedAtMs),
+      });
+    }
     await this.state.storage.setAlarm(Date.now() + 1000);
     await this.broadcastReceiptAggregates(recipients, input.userId, input.conversationId);
+    return true;
+  }
+
+  private consumeDeliveryReceiptRateLimit(userId: string): boolean {
+    const now = Date.now();
+    const windowMs = 60_000;
+    const limit = 120;
+    const current = this.state.storage.sql.exec<{
+      window_started_at: number;
+      request_count: number;
+    }>(
+      'SELECT window_started_at, request_count FROM delivery_receipt_rate_limits WHERE user_id = ?',
+      userId,
+    ).toArray()[0];
+    if (!current || now - current.window_started_at >= windowMs) {
+      this.state.storage.sql.exec(
+        `INSERT INTO delivery_receipt_rate_limits (user_id, window_started_at, request_count)
+         VALUES (?, ?, 1)
+         ON CONFLICT(user_id) DO UPDATE SET window_started_at = excluded.window_started_at, request_count = 1`,
+        userId,
+        now,
+      );
+      return true;
+    }
+    if (current.request_count >= limit) return false;
+    this.state.storage.sql.exec(
+      'UPDATE delivery_receipt_rate_limits SET request_count = request_count + 1 WHERE user_id = ?',
+      userId,
+    );
     return true;
   }
 
@@ -1126,24 +1517,12 @@ export class ConversationHub {
     conversationId: string;
     senderId: string;
     clientMessageId: string;
+    messageId?: string;
+    createdAt?: string;
     text: string;
   }): Promise<PersistedTextMessage> {
-    const recipientsEntry = this.state.storage.sql.exec<{
-      cache_json: string;
-      expires_at: number;
-    }>(
-      'SELECT cache_json, expires_at FROM realtime_cache WHERE cache_key = ?',
-      'recipients',
-    ).toArray()[0];
-    if (!recipientsEntry || recipientsEntry.expires_at <= Date.now()) {
-      throw new RealtimeMessageError(
-        'CONVERSATION_NOT_READY',
-        503,
-        'La discussion se synchronise. Réessaie dans un instant.',
-      );
-    }
-    const recipients = z.array(z.string().min(1)).safeParse(JSON.parse(recipientsEntry.cache_json));
-    if (!recipients.success || !recipients.data.includes(input.senderId)) {
+    const recipients = await this.getConversationRecipients(input.conversationId);
+    if (!recipients.includes(input.senderId)) {
       throw new RealtimeMessageError(
         'NOT_A_PARTICIPANT',
         403,
@@ -1151,7 +1530,7 @@ export class ConversationHub {
       );
     }
 
-    const sequenceState = this.state.storage.sql.exec<{
+    let sequenceState = this.state.storage.sql.exec<{
       last_seq: number;
       direct_peer_id: string | null;
       direct_peer_blocked: number | null;
@@ -1160,41 +1539,23 @@ export class ConversationHub {
        FROM message_sequence_state WHERE singleton = 1`,
     ).toArray()[0];
     if (!sequenceState) {
-      throw new RealtimeMessageError(
-        'CONVERSATION_NOT_READY',
-        503,
-        'La discussion se synchronise. Réessaie dans un instant.',
+      sequenceState = await this.initializeMessageSequenceState(
+        input.conversationId,
+        input.senderId,
+        recipients,
       );
     }
     let blockedPeerId: string | null = null;
     if (sequenceState.direct_peer_id) {
-      const peerId = recipients.data.find((recipientId) => recipientId !== input.senderId);
+      const peerId = recipients.find((recipientId) => recipientId !== input.senderId);
       if (!peerId) {
         throw new RealtimeMessageError(
-          'CONVERSATION_NOT_READY',
-          503,
-          'La discussion se synchronise. Réessaie dans un instant.',
+          'CONVERSATION_NOT_FOUND',
+          404,
+          'Cette discussion est introuvable.',
         );
       }
-      const pair = [input.senderId, peerId].sort();
-      const blockCacheKey = `block:${JSON.stringify(pair)}`;
-      const blockEntry = this.state.storage.sql.exec<{
-        cache_json: string;
-        expires_at: number;
-      }>(
-        'SELECT cache_json, expires_at FROM realtime_cache WHERE cache_key = ?',
-        blockCacheKey,
-      ).toArray()[0];
-      if (!blockEntry || blockEntry.expires_at <= Date.now()) {
-        throw new RealtimeMessageError(
-          'CONVERSATION_NOT_READY',
-          503,
-          'La discussion se synchronise. Réessaie dans un instant.',
-        );
-      }
-      const blocked = z.boolean().safeParse(JSON.parse(blockEntry.cache_json));
-      if (!blocked.success) throw new Error('The cached direct block relationship is invalid.');
-      if (blocked.data) blockedPeerId = peerId;
+      if (await this.isBlockedPair(input.senderId, peerId)) blockedPeerId = peerId;
     }
 
     const existing = this.state.storage.sql.exec<{
@@ -1252,8 +1613,8 @@ export class ConversationHub {
     if (!Number.isSafeInteger(nextSequence)) {
       throw new Error('The durable message sequence could not be reserved.');
     }
-    const messageId = crypto.randomUUID();
-    const createdAt = new Date().toISOString();
+    const messageId = input.messageId ?? crypto.randomUUID();
+    const createdAt = input.createdAt ?? new Date().toISOString();
     this.state.storage.sql.exec(
       `INSERT INTO pending_messages (
          client_message_id, conversation_id, message_id, sender_id, body, seq, created_at, blocked_peer_id
@@ -1298,6 +1659,7 @@ export class ConversationHub {
     blocked_peer_id: string | null;
     attempts: number;
   }): Promise<PersistedTextMessage> {
+    const blockCheckStartedAt = performance.now();
     let blockedPeerId = queued.blocked_peer_id;
     const messagingState = this.state.storage.sql.exec<{
       direct_peer_id: string | null;
@@ -1309,6 +1671,8 @@ export class ConversationHub {
       const peerId = recipients.find((recipientId) => recipientId !== queued.sender_id);
       if (peerId && await this.isBlockedPair(queued.sender_id, peerId)) blockedPeerId = peerId;
     }
+    const blockCheckMs = performance.now() - blockCheckStartedAt;
+    const idempotencyReadStartedAt = performance.now();
     const existing = await this.env.DB.prepare(
       `SELECT id, seq, created_at
        FROM messages
@@ -1319,9 +1683,12 @@ export class ConversationHub {
       seq: number;
       created_at: string;
     }>();
+    let idempotencyReadMs = performance.now() - idempotencyReadStartedAt;
     let record = existing;
     let inserted = false;
+    let messageWriteMs = 0;
     if (!record) {
+      const messageWriteStartedAt = performance.now();
       record = await this.env.DB.prepare(
         `INSERT INTO messages (
            id, conversation_id, sender_id, body, seq, client_message_id, created_at
@@ -1342,8 +1709,10 @@ export class ConversationHub {
         seq: number;
         created_at: string;
       }>();
+      messageWriteMs = performance.now() - messageWriteStartedAt;
       inserted = Boolean(record);
       if (!record) {
+        const fallbackReadStartedAt = performance.now();
         record = await this.env.DB.prepare(
           `SELECT id, seq, created_at
            FROM messages
@@ -1354,9 +1723,11 @@ export class ConversationHub {
           seq: number;
           created_at: string;
         }>();
+        idempotencyReadMs += performance.now() - fallbackReadStartedAt;
       }
     }
     if (!record) throw new Error('D1 did not return the queued conversation message.');
+    const conversationWriteStartedAt = performance.now();
     const update = await this.env.DB.prepare(
       `UPDATE conversations
        SET last_message_seq = MAX(last_message_seq, ?),
@@ -1364,16 +1735,22 @@ export class ConversationHub {
        WHERE id = ?`,
     ).bind(record.seq, record.created_at, queued.conversation_id).run();
     if (!update.success) throw new Error('D1 could not update the queued conversation sequence.');
+    const conversationWriteMs = performance.now() - conversationWriteStartedAt;
+    let suppressionWriteMs = 0;
     if (blockedPeerId) {
+      const suppressionWriteStartedAt = performance.now();
       const suppression = await this.env.DB.prepare(
         `INSERT OR IGNORE INTO message_suppressions (message_id, user_id)
          VALUES (?, ?)`,
       ).bind(record.id, blockedPeerId).run();
       if (!suppression.success) throw new Error('D1 could not suppress a blocked queued message.');
+      suppressionWriteMs = performance.now() - suppressionWriteStartedAt;
     }
 
     let restoreCandidates: Array<{ user_id: string; was_deleted: number }> = [];
+    let recipientStateReadMs = 0;
     if (!blockedPeerId) {
+      const recipientStateReadStartedAt = performance.now();
       const candidates = await this.env.DB.prepare(
         `SELECT participants.user_id,
                 (participants.deleted_at IS NOT NULL OR participants.hidden_at IS NOT NULL) AS was_deleted
@@ -1392,7 +1769,18 @@ export class ConversationHub {
       }>();
       if (!candidates.success) throw new Error('D1 could not load queued message recipients.');
       restoreCandidates = candidates.results;
+      recipientStateReadMs = performance.now() - recipientStateReadStartedAt;
     }
+    console.info('message_d1_timing', {
+      clientMessageId: queued.client_message_id,
+      conversationId: queued.conversation_id,
+      blockCheckMs,
+      idempotencyReadMs,
+      messageWriteMs,
+      conversationWriteMs,
+      suppressionWriteMs,
+      recipientStateReadMs,
+    });
     return {
       message: {
         id: record.id,
@@ -1410,6 +1798,54 @@ export class ConversationHub {
       restoreCandidates,
       timings: { validationMs: 0, writeMs: 0, recordReadMs: 0 },
     };
+  }
+
+  private async initializeMessageSequenceState(
+    conversationId: string,
+    senderId: string,
+    recipients: string[],
+  ): Promise<{
+    last_seq: number;
+    direct_peer_id: string | null;
+    direct_peer_blocked: number | null;
+  }> {
+    const conversation = await this.env.DB.prepare(
+      'SELECT type, last_message_seq FROM conversations WHERE id = ? LIMIT 1',
+    ).bind(conversationId).first<{
+      type: 'direct' | 'group';
+      last_message_seq: number;
+    }>();
+    if (!conversation) {
+      throw new RealtimeMessageError('CONVERSATION_NOT_FOUND', 404, 'Cette discussion est introuvable.');
+    }
+
+    const directPeerId = conversation.type === 'direct'
+      ? recipients.find((recipientId) => recipientId !== senderId) ?? null
+      : null;
+    if (conversation.type === 'direct' && !directPeerId) {
+      throw new RealtimeMessageError('CONVERSATION_NOT_FOUND', 404, 'Cette discussion est introuvable.');
+    }
+    const directPeerBlocked = directPeerId
+      ? Number(await this.isBlockedPair(senderId, directPeerId))
+      : null;
+    this.state.storage.sql.exec(
+      `INSERT OR IGNORE INTO message_sequence_state (
+         singleton, last_seq, direct_peer_id, direct_peer_blocked
+       ) VALUES (1, ?, ?, ?)`,
+      conversation.last_message_seq,
+      directPeerId,
+      directPeerBlocked,
+    );
+    const sequenceState = this.state.storage.sql.exec<{
+      last_seq: number;
+      direct_peer_id: string | null;
+      direct_peer_blocked: number | null;
+    }>(
+      `SELECT last_seq, direct_peer_id, direct_peer_blocked
+       FROM message_sequence_state WHERE singleton = 1`,
+    ).toArray()[0];
+    if (!sequenceState) throw new Error('The message sequence state could not be initialized.');
+    return sequenceState;
   }
 
   private async reserveMessageSequence(conversationId: string): Promise<number> {
@@ -1640,18 +2076,133 @@ export class ConversationHub {
       },
     });
     if (persisted.inserted) {
-      this.state.waitUntil(sendMessagePushNotifications(this.env, {
+      this.queueDeliveryPush({
         conversationId,
+        messageId: message.id,
         senderId: message.senderId,
+        sequence: message.seq,
         type: 'text',
         text: message.text,
-      }).catch((error: unknown) => {
-        console.error('Message push notifications could not be delivered.', error);
-      }));
+      });
+    }
+  }
+
+  private queueDeliveryPush(input: {
+    conversationId: string;
+    messageId: string;
+    senderId: string;
+    sequence: number;
+    type: string;
+    text: string;
+  }): void {
+    const dueAt = Date.now() + 2500;
+    this.state.storage.sql.exec(
+      `INSERT OR IGNORE INTO pending_delivery_pushes (
+         message_id, conversation_id, sender_id, sequence, message_type, body, due_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      input.messageId,
+      input.conversationId,
+      input.senderId,
+      input.sequence,
+      input.type,
+      input.text,
+      dueAt,
+    );
+    this.state.waitUntil(this.state.storage.setAlarm(dueAt));
+  }
+
+  private async flushPendingDeliveryPushes(): Promise<void> {
+    const due = this.state.storage.sql.exec<{
+      message_id: string;
+      conversation_id: string;
+      sender_id: string;
+      sequence: number;
+      message_type: string;
+      body: string;
+      attempts: number;
+    }>(
+      `SELECT message_id, conversation_id, sender_id, sequence, message_type, body, attempts
+       FROM pending_delivery_pushes WHERE due_at <= ? ORDER BY due_at LIMIT 50`,
+      Date.now(),
+    ).toArray();
+
+    for (const push of due) {
+      try {
+        const recipients = await this.getConversationRecipients(push.conversation_id);
+        const delivered = new Set(this.state.storage.sql.exec<{ user_id: string }>(
+          `SELECT user_id FROM receipt_cursors
+           WHERE conversation_id = ? AND delivered_seq >= ?`,
+          push.conversation_id,
+          push.sequence,
+        ).toArray().map(({ user_id }) => user_id));
+        const pendingRecipients = recipients.filter((userId) =>
+          userId !== push.sender_id && !delivered.has(userId));
+        if (pendingRecipients.length) {
+          const accepted = await sendMessagePushNotifications(this.env, {
+            conversationId: push.conversation_id,
+            messageId: push.message_id,
+            senderId: push.sender_id,
+            sequence: push.sequence,
+            type: push.message_type,
+            text: push.body,
+            recipientIds: pendingRecipients,
+          });
+          if (!accepted) throw new Error('Expo did not accept all message delivery pushes.');
+        }
+        this.state.storage.sql.exec(
+          'DELETE FROM pending_delivery_pushes WHERE message_id = ?',
+          push.message_id,
+        );
+      } catch (error) {
+        const attempts = push.attempts + 1;
+        const retryAt = Date.now() + Math.min(60_000, 1000 * 2 ** Math.min(attempts, 6));
+        this.state.storage.sql.exec(
+          `UPDATE pending_delivery_pushes
+           SET attempts = ?, due_at = ? WHERE message_id = ?`,
+          attempts,
+          retryAt,
+          push.message_id,
+        );
+        console.error('A delivery push is awaiting retry.', {
+          conversationId: push.conversation_id,
+          attempt: attempts,
+          error,
+        });
+      }
+    }
+
+    const pending = this.state.storage.sql.exec<{ due_at: number }>(
+      'SELECT MIN(due_at) AS due_at FROM pending_delivery_pushes',
+    ).toArray()[0]?.due_at;
+    if (pending !== undefined && pending !== null) {
+      const otherWork = this.state.storage.sql.exec<{ count: number }>(
+        `SELECT
+           (SELECT COUNT(*) FROM pending_messages WHERE state = 'pending') +
+           (SELECT COUNT(*) FROM sender_message_outbox WHERE state = 'pending') +
+           (SELECT COUNT(*) FROM receipt_cursors
+            WHERE delivered_seq > persisted_delivered_seq OR read_seq > persisted_read_seq)
+           AS count`,
+      ).toArray()[0]?.count ?? 0;
+      await this.state.storage.setAlarm(otherWork > 0
+        ? Date.now() + 1000
+        : Math.max(Date.now() + 1000, pending));
     }
   }
 
   async webSocketMessage(socket: WebSocket, rawMessage: string | ArrayBuffer): Promise<void> {
+    try {
+      await this.handleWebSocketMessage(socket, rawMessage);
+    } catch (error) {
+      console.error('A realtime application event could not be processed.', error);
+      try {
+        this.sendError(socket, 'EVENT_PROCESSING_FAILED', 'Cet événement n’a pas pu être traité. Réessaie.');
+      } catch (sendError) {
+        console.error('A realtime processing error could not be returned to its client.', sendError);
+      }
+    }
+  }
+
+  private async handleWebSocketMessage(socket: WebSocket, rawMessage: string | ArrayBuffer): Promise<void> {
     if (typeof rawMessage !== 'string' || new TextEncoder().encode(rawMessage).byteLength > 8192) {
       this.sendError(socket, 'INVALID_MESSAGE', 'Le message est invalide ou trop volumineux.');
       return;
@@ -1679,10 +2230,11 @@ export class ConversationHub {
         parsedMessage.data.type !== 'hello' ||
         parsedMessage.data.deviceId !== attachment.deviceId
       ) {
-        socket.close(1002, 'Protocol handshake required');
+        this.closeSocket(socket, 1002, 'Protocol handshake required', 'invalid-handshake');
         return;
       }
       attachment.handshakeComplete = true;
+      attachment.clientConnectionId = parsedMessage.data.connectionId;
       socket.serializeAttachment(attachment);
       socket.send(JSON.stringify({
         type: 'clock',
@@ -1766,6 +2318,7 @@ export class ConversationHub {
         const recorded = await this.recordReceiptCursor({
           ...parsedMessage.data,
           userId: attachment.userId,
+          source: parsedMessage.data.source ?? 'websocket',
         });
         socket.send(JSON.stringify({
           type: 'receipt_ack',
@@ -1782,52 +2335,63 @@ export class ConversationHub {
       return;
     }
     if (parsedMessage.data.type === 'send_message' && !attachment.conversationId) {
-      if (this.isRateLimited(socket, attachment)) return;
-      const namespace = this.env.CONVERSATIONS;
-      if (!namespace) {
-        this.sendError(socket, 'MESSAGE_NOT_SAVED', 'Le message n’a pas pu être envoyé. Réessaie.');
-        return;
-      }
-      const response = await namespace.get(
-        namespace.idFromName(parsedMessage.data.conversationId),
-        { locationHint: 'afr' },
-      ).fetch(
-        new Request(
-          `https://conversation-hub/api/conversations/${encodeURIComponent(parsedMessage.data.conversationId)}/queue-message`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              ...parsedMessage.data,
-              senderId: attachment.userId,
-            }),
+      if (this.isRateLimited(socket, attachment, parsedMessage.data.clientMessageId)) return;
+      const receivedAt = Date.now();
+      try {
+        const queued = await this.queueSenderMessage({
+          ...parsedMessage.data,
+          senderId: attachment.userId,
+        });
+        const acknowledgedAt = Date.now();
+        console.info('message_send_timing', {
+          clientMessageId: parsedMessage.data.clientMessageId,
+          conversationId: parsedMessage.data.conversationId,
+          serverReceivedAt: receivedAt,
+          acknowledgedAt,
+          writeMs: queued.writeMs,
+          path: 'sender-do-durable-outbox',
+        });
+        socket.send(JSON.stringify({
+          type: 'message_ack',
+          data: {
+            clientMessageId: parsedMessage.data.clientMessageId,
+            message: queued.message,
+            serverReceivedAt: receivedAt,
+            acknowledgedAt,
+            timings: {
+              validationMs: 0,
+              writeMs: queued.writeMs,
+              recordReadMs: 0,
+            },
           },
-        ),
-      );
-      if (!response.ok) {
-        const failure = z.object({
-          code: z.string().optional(),
-          message: z.string().optional(),
-        }).safeParse(await response.json().catch(() => null));
+        }));
+        this.state.waitUntil(this.flushSenderMessageOutbox().catch((error: unknown) => {
+          console.error('The acknowledged message could not start background processing.', error);
+        }));
+      } catch (error) {
+        if (error instanceof RealtimeMessageError) {
+          this.sendError(socket, error.code, error.message, parsedMessage.data.clientMessageId);
+          return;
+        }
+        console.error('The sender message could not be durably acknowledged.', error);
         this.sendError(
           socket,
-          failure.success ? failure.data.code ?? 'MESSAGE_NOT_SAVED' : 'MESSAGE_NOT_SAVED',
-          failure.success ? failure.data.message ?? 'Le message n’a pas pu être envoyé. Réessaie.' : 'Le message n’a pas pu être envoyé. Réessaie.',
+          'MESSAGE_NOT_SAVED',
+          'Le message n’a pas pu être envoyé. Réessaie.',
+          parsedMessage.data.clientMessageId,
         );
-        return;
       }
-      const acknowledgement: unknown = await response.json();
-      socket.send(JSON.stringify({
-        type: 'message_ack',
-        data: acknowledgement,
-      }));
       return;
     }
     if (parsedMessage.data.type !== 'message' || !attachment.conversationId) {
       this.sendError(socket, 'INVALID_MESSAGE', 'Vérifie le contenu du message.');
       return;
     }
-    if (this.isRateLimited(socket, attachment)) return;
+    if (this.isRateLimited(
+      socket,
+      attachment,
+      parsedMessage.data.type === 'message' ? parsedMessage.data.clientMessageId : undefined,
+    )) return;
     try {
       const persisted = await this.persistTextMessage(
         attachment.userId,
@@ -1838,21 +2402,26 @@ export class ConversationHub {
       if (!persisted.blocked) await this.deliverPersistedTextMessage(persisted, attachment.conversationId);
     } catch (error) {
       if (error instanceof RealtimeMessageError) {
-        this.sendError(socket, error.code, error.message);
+        this.sendError(socket, error.code, error.message, parsedMessage.data.clientMessageId);
       } else {
         console.error('The conversation message could not be processed.', error);
-        this.sendError(socket, 'MESSAGE_NOT_SAVED', 'Le message n’a pas pu être envoyé. Réessaie.');
+        this.sendError(
+          socket,
+          'MESSAGE_NOT_SAVED',
+          'Le message n’a pas pu être envoyé. Réessaie.',
+          parsedMessage.data.type === 'message' ? parsedMessage.data.clientMessageId : undefined,
+        );
       }
     }
   }
 
   webSocketError(socket: WebSocket, error: unknown): void {
-    console.error('Conversation WebSocket error.', error);
-    try {
-      socket.close(1011, 'WebSocket transport error');
-    } catch (closeError) {
-      console.warn('Could not close a failed conversation WebSocket.', closeError);
-    }
+    const attachment = socket.deserializeAttachment();
+    console.error('Conversation WebSocket transport error.', {
+      connectionId: isSocketAttachment(attachment) ? attachment.connectionId : undefined,
+      error,
+    });
+    this.closeSocket(socket, 1011, 'WebSocket transport error', 'transport-error');
   }
 
   async webSocketClose(
@@ -1862,10 +2431,41 @@ export class ConversationHub {
     _wasClean: boolean,
   ): Promise<void> {
     const attachment = socket.deserializeAttachment();
-    try {
-      socket.close(code, reason);
-    } catch (error) {
-      console.warn('Could not acknowledge a conversation WebSocket close.', error);
+    const activeConnections = isSocketAttachment(attachment) && !attachment.conversationId
+      ? this.state.getWebSockets(`user:${attachment.userId}`).filter((connectedSocket) => {
+          const connected = connectedSocket.deserializeAttachment();
+          return connectedSocket !== socket
+            && connectedSocket.readyState === WebSocket.OPEN
+            && isSocketAttachment(connected)
+            && connected.userId === attachment.userId
+            && !connected.conversationId;
+        }).length
+      : undefined;
+    if (![1000, 1001, 4001, 4002, 4003].includes(code)) {
+      console.warn('An unexpected conversation WebSocket closure occurred.', {
+        connectionId: isSocketAttachment(attachment) ? attachment.connectionId : undefined,
+        clientConnectionId: isSocketAttachment(attachment) ? attachment.clientConnectionId : undefined,
+        code,
+        reason,
+        wasClean: _wasClean,
+        initiatedBy: isSocketAttachment(attachment)
+          ? attachment.closeInitiator ?? (_wasClean ? 'peer' : 'transport')
+          : 'unknown',
+        lifetimeMs: isSocketAttachment(attachment) ? Date.now() - attachment.connectedAt : undefined,
+        activeConnections,
+      });
+    }
+    const canAcknowledgeClose = code !== 1006;
+    if (canAcknowledgeClose) {
+      try {
+        if (code >= 1000 && code < 5000 && ![1004, 1005, 1015].includes(code)) {
+          socket.close(code, reason);
+        } else {
+          socket.close();
+        }
+      } catch (error) {
+        console.warn('Could not acknowledge a conversation WebSocket close.', error);
+      }
     }
     if (!isSocketAttachment(attachment)) return;
     if (attachment.conversationId) {
@@ -2003,6 +2603,7 @@ export class ConversationHub {
 
   private getEventId(event: InboxEvent): string {
     if (event.type === 'message') return `message:${event.data.id}`;
+    if (event.type === 'message_status') return `message-status:${event.data.clientMessageId}`;
     if (event.type === 'group_updated') {
       return `group-avatar:${event.data.conversationId}:${event.data.avatarVersion}`;
     }
@@ -2158,7 +2759,11 @@ export class ConversationHub {
     }));
   }
 
-  private isRateLimited(socket: WebSocket, attachment: SocketAttachment): boolean {
+  private isRateLimited(
+    socket: WebSocket,
+    attachment: SocketAttachment,
+    clientMessageId?: string,
+  ): boolean {
     const now = Date.now();
     if (now - attachment.rateWindowStartedAt >= 60_000) {
       attachment.rateWindowStartedAt = now;
@@ -2166,12 +2771,40 @@ export class ConversationHub {
     }
     if (attachment.rateMessageCount >= 60) {
       socket.serializeAttachment(attachment);
-      this.sendError(socket, 'RATE_LIMITED', 'Trop de messages en peu de temps. Réessaie dans une minute.');
+      this.sendError(
+        socket,
+        'RATE_LIMITED',
+        'Trop de messages en peu de temps. Réessaie dans une minute.',
+        clientMessageId,
+      );
       return true;
     }
     attachment.rateMessageCount += 1;
     socket.serializeAttachment(attachment);
     return false;
+  }
+
+  private closeSocket(
+    socket: WebSocket,
+    code: number,
+    reason: string,
+    initiatedBy: string,
+  ): void {
+    if (socket.readyState >= WebSocket.CLOSING) return;
+    const attachment = socket.deserializeAttachment();
+    if (isSocketAttachment(attachment)) {
+      attachment.closeInitiator = initiatedBy;
+      socket.serializeAttachment(attachment);
+    }
+    try {
+      socket.close(code, reason);
+    } catch (error) {
+      console.warn('A conversation WebSocket could not be closed.', {
+        connectionId: isSocketAttachment(attachment) ? attachment.connectionId : undefined,
+        initiatedBy,
+        error,
+      });
+    }
   }
 
   private async forwardTypingToConversation(
@@ -2213,6 +2846,7 @@ export class ConversationHub {
           body: JSON.stringify({
             ...receipt,
             userId,
+            source: receipt.source ?? 'websocket',
           }),
         },
       ),
@@ -2903,8 +3537,16 @@ export class ConversationHub {
     }
   }
 
-  private sendError(socket: WebSocket, code: string, message: string): void {
+  private sendError(
+    socket: WebSocket,
+    code: string,
+    message: string,
+    clientMessageId?: string,
+  ): void {
     if (socket.readyState !== WebSocket.OPEN) return;
-    socket.send(JSON.stringify({ type: 'error', data: { code, message } }));
+    socket.send(JSON.stringify({
+      type: 'error',
+      data: { code, message, ...(clientMessageId ? { clientMessageId } : {}) },
+    }));
   }
 }

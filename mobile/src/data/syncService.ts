@@ -282,6 +282,17 @@ async function flushStoryPublishOutbox(signal: AbortSignal): Promise<void> {
     try {
       await saveStoryPublishOutbox(item);
       useSyncStore.getState().setUploadProgress(item.id, 0);
+      if (item.story.sharedPostId) {
+        const story = await storyApi.createSharedPost({
+          postId: item.story.sharedPostId,
+          caption: item.caption,
+        }, token);
+        await saveLocalPublishedStory(story);
+        await removeStoryPublishOutbox(item.id);
+        uploadControllers.delete(item.id);
+        continue;
+      }
+      if (!item.media) throw new Error('Le média de la story est introuvable.');
       const source = item.media.type === 'photo'
         ? await getPendingImageSource(item.media.uri)
         : await getPendingVideoSource(item.media.uri);
@@ -540,42 +551,49 @@ async function flushPostOutbox(signal: AbortSignal): Promise<void> {
             sourceBlob = source.blob;
           }
           useSyncStore.getState().setUploadProgress(item.id, 5);
-          const prepared = await preparePostMedia({ ...item.media, uri: sourceUri }, sourceBlob);
-          useSyncStore.getState().setUploadProgress(item.id, 10);
-          if (controller.signal.aborted) throw new Error('L’envoi du post a été interrompu.');
-          let thumbnailUri = item.media.thumbnailUri;
-          let thumbnailBlob: Blob | undefined;
-          if (thumbnailUri) {
-            const thumbnail = await getPendingImageSource(thumbnailUri);
-            thumbnailUri = thumbnail.uri;
-            thumbnailBlob = thumbnail.blob;
+          const prepared = await preparePostMedia(
+            { ...item.media, uri: sourceUri },
+            sourceBlob,
+            { signal: controller.signal },
+          );
+          try {
+            useSyncStore.getState().setUploadProgress(item.id, 10);
+            if (controller.signal.aborted) throw new Error('L’envoi du post a été interrompu.');
+            let thumbnailUri = item.media.thumbnailUri;
+            let thumbnailBlob: Blob | undefined;
+            if (thumbnailUri) {
+              const thumbnail = await getPendingImageSource(thumbnailUri);
+              thumbnailUri = thumbnail.uri;
+              thumbnailBlob = thumbnail.blob;
+            }
+            console.info('[post-media]', {
+              mediaType: item.media.type,
+              bytesBefore: prepared.originalSize,
+              bytesAfter: prepared.size,
+              compressed: prepared.compressed,
+            });
+            mediaId = await postsApi.uploadMedia({
+              type: item.media.type,
+              mimeType: prepared.mimeType,
+              size: prepared.size,
+              width: prepared.width,
+              height: prepared.height,
+              durationSeconds: item.media.durationSeconds,
+              uri: prepared.uri,
+              blob: prepared.blob,
+              thumbnailUri,
+              thumbnailBlob,
+            }, accessToken, (progress) => useSyncStore.getState().setUploadProgress(
+              item.id,
+              10 + Math.round(progress * 0.9),
+            ));
+          } finally {
+            if (prepared.compressed && prepared.uri !== item.media.uri && prepared.uri.startsWith('file:')) {
+              const temporary = new ExpoFile(prepared.uri);
+              if (temporary.exists) temporary.delete();
+            }
+            if (prepared.compressed && prepared.uri.startsWith('blob:')) URL.revokeObjectURL(prepared.uri);
           }
-          console.info('[post-media]', {
-            mediaType: item.media.type,
-            bytesBefore: prepared.originalSize,
-            bytesAfter: prepared.size,
-            compressed: prepared.compressed,
-          });
-          mediaId = await postsApi.uploadMedia({
-            type: item.media.type,
-            mimeType: prepared.mimeType,
-            size: prepared.size,
-            width: prepared.width,
-            height: prepared.height,
-            durationSeconds: item.media.durationSeconds,
-            uri: prepared.uri,
-            blob: prepared.blob,
-            thumbnailUri,
-            thumbnailBlob,
-          }, accessToken, (progress) => useSyncStore.getState().setUploadProgress(
-            item.id,
-            10 + Math.round(progress * 0.9),
-          ));
-          if (prepared.compressed && prepared.uri !== item.media.uri && prepared.uri.startsWith('file:')) {
-            const temporary = new ExpoFile(prepared.uri);
-            if (temporary.exists) temporary.delete();
-          }
-          if (prepared.compressed && prepared.uri.startsWith('blob:')) URL.revokeObjectURL(prepared.uri);
         }
         const result = await postsApi.create({
           body: item.body ?? '',
@@ -622,6 +640,12 @@ async function flushPostOutbox(signal: AbortSignal): Promise<void> {
         const cachedComments = await getCachedPostComments(syncUserId, item.postId);
         const remaining = cachedComments.filter((comment) => comment.id !== item.id);
         await saveCachedPostComments(syncUserId, item.postId, [...remaining, result.comment]);
+      } else if (item.kind === 'share' && item.postId) {
+        const repost = await postsApi.share(item.postId, {
+          comment: item.body ?? '',
+          idempotencyKey: item.idempotencyKey,
+        }, accessToken);
+        await saveCachedPost(syncUserId, repost);
       } else if (item.kind === 'delete' && item.postId) {
         await postsApi.delete(item.postId, accessToken, item.idempotencyKey);
         const cached = await getCachedPosts(syncUserId);
