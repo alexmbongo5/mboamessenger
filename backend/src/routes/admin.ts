@@ -27,6 +27,9 @@ const announcementSchema = z.object({
   text: z.string().trim().min(1).max(1000),
   confirmation: z.literal('ENVOYER À TOUS'),
 }).strict();
+const reportStatusSchema = z.object({
+  status: z.enum(['new', 'in_progress', 'treated']),
+}).strict();
 
 adminRoutes.use('*', requireAuthentication, async (context, next) => {
   const user = await context.env.DB.prepare(
@@ -226,6 +229,126 @@ adminRoutes.get('/users', async (context) => {
     isVerified: user.is_verified === 1,
     role: user.role,
   })) } });
+});
+
+adminRoutes.get('/reports', async (context) => {
+  const status = context.req.query('status');
+  if (status && !['new', 'in_progress', 'treated'].includes(status)) {
+    throw new ApiError(400, 'INVALID_REPORT_STATUS', 'Le statut du signalement est invalide.');
+  }
+  const result = await context.env.DB.prepare(
+    `SELECT id, reporter_id, reporter_username, target_type, target_id,
+            target_user_id, target_username, target_display_name, target_avatar_url,
+            reason, comment, conversation_id, block_after, app_version, platform,
+            status, duplicate_count, created_at
+     FROM reports
+     WHERE (? = '' OR status = ?)
+     ORDER BY CASE status WHEN 'new' THEN 0 WHEN 'in_progress' THEN 1 ELSE 2 END,
+              created_at DESC, id
+     LIMIT 100`,
+  ).bind(status ?? '', status ?? '').all<{
+    id: string;
+    reporter_id: string;
+    reporter_username: string;
+    target_type: 'user' | 'post' | 'comment' | 'story' | 'message';
+    target_id: string;
+    target_user_id: string | null;
+    target_username: string;
+    target_display_name: string;
+    target_avatar_url: string | null;
+    reason: string;
+    comment: string | null;
+    conversation_id: string | null;
+    block_after: number;
+    app_version: string;
+    platform: 'android' | 'ios' | 'web';
+    status: 'new' | 'in_progress' | 'treated';
+    duplicate_count: number;
+    created_at: string;
+  }>();
+  if (!result.success) throw new ApiError(500, 'DATABASE_ERROR', 'Impossible de charger les signalements.');
+  return context.json({ data: { reports: result.results.map((report) => ({
+    id: report.id,
+    reporterId: report.reporter_id,
+    reporterUsername: report.reporter_username,
+    targetType: report.target_type,
+    targetId: report.target_id,
+    targetUserId: report.target_user_id,
+    targetUsername: report.target_username,
+    targetDisplayName: report.target_display_name,
+    targetAvatarUrl: report.target_avatar_url,
+    reason: report.reason,
+    comment: report.comment,
+    conversationId: report.conversation_id,
+    blockAfter: report.block_after === 1,
+    appVersion: report.app_version,
+    platform: report.platform,
+    status: report.status,
+    duplicateCount: report.duplicate_count,
+    createdAt: report.created_at,
+  })) } });
+});
+
+adminRoutes.get('/reports/:id', async (context) => {
+  const report = await context.env.DB.prepare(
+    `SELECT id, reporter_id, reporter_username, target_type, target_id,
+            target_user_id, target_username, target_display_name, target_avatar_url,
+            reason, comment, conversation_id, block_after, app_version, platform,
+            evidence_messages, status, duplicate_count, created_at
+     FROM reports WHERE id = ? LIMIT 1`,
+  ).bind(context.req.param('id')).first<{
+    id: string;
+    reporter_id: string;
+    reporter_username: string;
+    target_type: 'user' | 'post' | 'comment' | 'story' | 'message';
+    target_id: string;
+    target_user_id: string | null;
+    target_username: string;
+    target_display_name: string;
+    target_avatar_url: string | null;
+    reason: string;
+    comment: string | null;
+    conversation_id: string | null;
+    block_after: number;
+    app_version: string;
+    platform: 'android' | 'ios' | 'web';
+    evidence_messages: string;
+    status: 'new' | 'in_progress' | 'treated';
+    duplicate_count: number;
+    created_at: string;
+  }>();
+  if (!report) throw new ApiError(404, 'REPORT_NOT_FOUND', 'Ce signalement est introuvable.');
+  return context.json({ data: { report: {
+    id: report.id,
+    reporterId: report.reporter_id,
+    reporterUsername: report.reporter_username,
+    targetType: report.target_type,
+    targetId: report.target_id,
+    targetUserId: report.target_user_id,
+    targetUsername: report.target_username,
+    targetDisplayName: report.target_display_name,
+    targetAvatarUrl: report.target_avatar_url,
+    reason: report.reason,
+    comment: report.comment,
+    conversationId: report.conversation_id,
+    blockAfter: report.block_after === 1,
+    appVersion: report.app_version,
+    platform: report.platform,
+    evidenceMessages: JSON.parse(report.evidence_messages) as unknown,
+    status: report.status,
+    duplicateCount: report.duplicate_count,
+    createdAt: report.created_at,
+  } } });
+});
+
+adminRoutes.patch('/reports/:id', async (context) => {
+  const input = await readJson(context, reportStatusSchema);
+  const updated = await context.env.DB.prepare(
+    'UPDATE reports SET status = ? WHERE id = ? RETURNING id',
+  ).bind(input.status, context.req.param('id')).first<{ id: string }>();
+  if (!updated) throw new ApiError(404, 'REPORT_NOT_FOUND', 'Ce signalement est introuvable.');
+  await audit(context.env, context.get('authUserId'), 'update_report_status', 'report', updated.id, input.status);
+  return context.json({ data: { reportId: updated.id, status: input.status } });
 });
 
 adminRoutes.post('/verify/:userId', async (context) => {

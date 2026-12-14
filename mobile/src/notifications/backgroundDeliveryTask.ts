@@ -1,7 +1,9 @@
 import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
 import { AppState, Platform } from 'react-native';
-import { parseMessagePushData, type MessagePushData } from './pushPayload';
+import { parseMessagePushData } from './pushPayload';
+import { claimMessageNotification } from './notifiedMessages';
+import { fetchSessionResource } from '../store/sessionLifecycle';
 
 const taskName = 'mboa-background-message-receipt';
 
@@ -12,7 +14,7 @@ async function postDeliveryReceipt(token: string): Promise<Response> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), Platform.OS === 'android' ? 2500 : 3000);
   try {
-    return await fetch(`${baseUrl}/api/receipts/delivered`, {
+    return await fetchSessionResource(`${baseUrl}/api/receipts/delivered`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -26,48 +28,6 @@ async function postDeliveryReceipt(token: string): Promise<Response> {
   }
 }
 
-async function showAndroidMessageNotification(data: MessagePushData): Promise<void> {
-  if (Platform.OS !== 'android' || AppState.currentState === 'active') return;
-  const [presented, scheduled] = await Promise.all([
-    Notifications.getPresentedNotificationsAsync(),
-    Notifications.getAllScheduledNotificationsAsync(),
-  ]);
-  if (
-    presented.some((notification) =>
-      notification.request.content.data?.messageId === data.messageId) ||
-    scheduled.some((notification) =>
-      notification.content.data?.messageId === data.messageId)
-  ) return;
-
-  const soundEnabled = data.soundEnabled === true && data.muted !== true;
-  const vibrationEnabled = data.vibrationEnabled === true && data.muted !== true;
-  const channelId = vibrationEnabled
-    ? soundEnabled ? 'messages' : 'messages-vibration'
-    : soundEnabled ? 'messages-sound' : 'messages-silent';
-  await Notifications.scheduleNotificationAsync({
-    identifier: data.messageId,
-    content: {
-      title: data.title ?? 'Nouveau message',
-      body: data.body ?? '',
-      ...(soundEnabled ? { sound: 'default' as const } : {}),
-      data: {
-        type: 'message',
-        conversationId: data.conversationId,
-        messageId: data.messageId,
-        senderName: data.senderName ?? 'Contact',
-        senderIsVerified: data.senderIsVerified === true,
-        conversationType: data.conversationType === 'group' ? 'group' : 'direct',
-        senderAvatarUrl: data.senderAvatarUrl ?? null,
-      },
-    },
-    trigger: {
-      type: Notifications.SchedulableTriggerInputTypes.DATE,
-      date: new Date(),
-      channelId,
-    },
-  });
-}
-
 TaskManager.defineTask(taskName, async ({ data, error }) => {
   if (error) {
     console.error('Background message notification task failed.', error);
@@ -76,14 +36,20 @@ TaskManager.defineTask(taskName, async ({ data, error }) => {
   const message = parseMessagePushData(data);
   if (!message) return Notifications.BackgroundNotificationTaskResult.NoData;
 
-  let permanentRejection = false;
+  if (AppState.currentState !== 'active'
+    && await claimMessageNotification(message.messageId)) {
+    console.info('message_notification_displayed', {
+      messageId: message.messageId,
+      source: 'push_system',
+    });
+  }
+
   const maximumAttempts = 2;
   for (let attempt = 0; attempt < maximumAttempts; attempt += 1) {
     try {
       const response = await postDeliveryReceipt(message.deliveryReceiptToken);
       if (response.ok) break;
       if (response.status === 404 || response.status === 400) {
-        permanentRejection = true;
         break;
       }
       if (attempt === maximumAttempts - 1) {
@@ -97,13 +63,6 @@ TaskManager.defineTask(taskName, async ({ data, error }) => {
     if (attempt < maximumAttempts - 1) await new Promise((resolve) => setTimeout(resolve, 300));
   }
 
-  if (!permanentRejection) {
-    try {
-      await showAndroidMessageNotification(message);
-    } catch (notificationError) {
-      console.error('The background message notification could not be shown.', notificationError);
-    }
-  }
   return Notifications.BackgroundNotificationTaskResult.NewData;
 });
 

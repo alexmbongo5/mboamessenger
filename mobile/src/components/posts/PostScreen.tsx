@@ -21,7 +21,15 @@ import {
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import Animated, { useAnimatedStyle, useSharedValue, withSequence, withSpring } from 'react-native-reanimated';
-import { postsApi, storyApi, conversationApi, type Conversation, type Post, type PostComment } from '../../api/client';
+import {
+  postsApi,
+  storyApi,
+  conversationApi,
+  getApiErrorMessage,
+  type Conversation,
+  type Post,
+  type PostComment,
+} from '../../api/client';
 import { SharedVideo } from '../SharedVideo';
 import {
   cacheMedia,
@@ -136,6 +144,8 @@ export function PostScreen() {
   const [sharePost, setSharePost] = useState<FeedPost | null>(null);
   const [shareMode, setShareMode] = useState<'menu' | 'conversation' | 'comment' | 'story'>('menu');
   const [shareComment, setShareComment] = useState('');
+  const [sharingToStory, setSharingToStory] = useState(false);
+  const [shareStoryError, setShareStoryError] = useState('');
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
   const [mediaViewer, setMediaViewer] = useState<{
@@ -678,6 +688,7 @@ export function PostScreen() {
 
   const shareToStory = async () => {
     if (!sharePost || !user?.id) return;
+    setShareStoryError('');
     const storyId = Crypto.randomUUID();
     if (!accessToken || isOnline === false) {
       const createdAt = new Date().toISOString();
@@ -724,6 +735,7 @@ export function PostScreen() {
       Alert.alert(t('title'), t('storyShareQueued'));
       return;
     }
+    setSharingToStory(true);
     try {
       await storyApi.createSharedPost({
         postId: sharePost.originalPostId ?? sharePost.id,
@@ -733,20 +745,25 @@ export function PostScreen() {
       setShareMode('menu');
       Alert.alert(t('title'), t('sharedToStory'));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('errorTitle'));
+      const message = getApiErrorMessage(cause, t('errorTitle'));
+      if (!message) return;
+      setShareStoryError(message);
+      Alert.alert(t('title'), message);
+    } finally {
+      setSharingToStory(false);
     }
   };
 
   const openConversations = async () => {
     if (!accessToken) {
-      setError(t('offline'));
       return;
     }
     try {
       setConversations(await conversationApi.list(accessToken));
       setShareMode('conversation');
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('errorTitle'));
+      const message = getApiErrorMessage(cause, t('errorTitle'));
+      if (message) setError(message);
     }
   };
 
@@ -800,7 +817,7 @@ export function PostScreen() {
         setOutbox((current) => [...current, operation]);
         await removeCachedMedia(post.media.flatMap((media) => [`post:${post.id}:${media.id}`, `post:${post.id}:${media.id}:thumb`]));
         void wakeSync();
-        Alert.alert(t('title'), 'Suppression en attente de connexion.');
+        Alert.alert(t('title'), 'Suppression en attente.');
       } else {
         if (!accessToken) throw new Error(t('errorTitle'));
         await postsApi.delete(post.id, accessToken, operation.idempotencyKey);
@@ -862,11 +879,6 @@ export function PostScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <Header title={t('title')} />
-      {isOnline === false ? (
-        <View accessibilityRole="alert" style={{ paddingVertical: spacing.xs, alignItems: 'center', backgroundColor: colors.raised }}>
-          <Text style={{ color: colors.mutedText, fontSize: typography.caption }}>{t('offline')}</Text>
-        </View>
-      ) : null}
       <FlashList
         ref={listRef}
         data={posts}
@@ -1016,7 +1028,10 @@ export function PostScreen() {
                 <Text style={{ color: colors.text, fontFamily: 'Inter_700Bold', padding: spacing.md }}>{t('share')}</Text>
                 <MenuItem label={t('shareNow')} onPress={() => sharePost && void shareNow(sharePost)} color={colors.text} />
                 <MenuItem label={t('shareWithComment')} onPress={() => setShareMode('comment')} color={colors.text} />
-                <MenuItem label={t('shareToStory')} onPress={() => setShareMode('story')} color={colors.text} />
+                <MenuItem label={t('shareToStory')} onPress={() => {
+                  setShareStoryError('');
+                  setShareMode('story');
+                }} color={colors.text} />
                 <MenuItem label={t('sendToConversation')} onPress={() => void openConversations()} color={colors.text} />
                 {sharePost ? <MenuItem label={t('copyLink')} onPress={() => void copyPostLink(sharePost)} color={colors.text} /> : null}
                 {sharePost ? <MenuItem label={t('shareSystem')} onPress={() => void shareSystem(sharePost)} color={colors.text} /> : null}
@@ -1066,10 +1081,11 @@ export function PostScreen() {
               <>
                 <Text style={{ color: colors.text, fontFamily: 'Inter_700Bold', padding: spacing.md }}>{t('shareToStory')}</Text>
                 <TextInput value={shareComment} onChangeText={setShareComment} maxLength={300} placeholder={t('storyCaptionPlaceholder')} placeholderTextColor={colors.mutedText} style={{ minHeight: 48, padding: spacing.md, color: colors.text, backgroundColor: colors.surface, borderRadius: radii.md }} />
+                {shareStoryError ? <Text accessibilityRole="alert" style={{ color: colors.danger, paddingHorizontal: spacing.md, paddingTop: spacing.sm }}>{shareStoryError}</Text> : null}
                 <ChatKeyboardStickyView offset={{ closed: spacing.md, opened: 0 }}>
                   <View style={{ flexDirection: 'row', gap: spacing.sm, paddingTop: spacing.md }}>
-                    <Button label={t('cancel')} variant="outline" onPress={() => setShareMode('menu')} />
-                    <View style={{ flex: 1 }}><Button label={t('publish')} onPress={() => void shareToStory()} /></View>
+                    <Button label={t('cancel')} variant="outline" disabled={sharingToStory} onPress={() => setShareMode('menu')} />
+                    <View style={{ flex: 1 }}><Button label={t('publish')} loading={sharingToStory} disabled={sharingToStory} onPress={() => void shareToStory()} /></View>
                   </View>
                 </ChatKeyboardStickyView>
               </>

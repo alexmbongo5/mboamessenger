@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { AuthVariables, Bindings } from '../env';
 import { ApiError } from '../errors';
 import { assertJwtConfiguration, createAccessToken } from '../lib/jwt';
-import { revokeUserWebSockets, verifyUserSessionClaims } from '../lib/session';
+import { isDeletedAccountSession, revokeUserWebSockets, verifyUserSessionClaims } from '../lib/session';
 import { hashPassword, verifyPassword } from '../lib/password';
 import { isReservedOfficialName } from '../lib/official-account';
 import { CURRENT_TERMS_VERSION } from '../lib/legal';
@@ -468,7 +468,12 @@ export function authenticationMiddleware<Environment extends Bindings>(): Middle
   }
 
   const session = await verifyUserSessionClaims(token, context.env.JWT_SECRET, context.env.DB);
-  if (!session) throw new ApiError(401, 'UNAUTHORIZED', 'Ta session a expiré. Reconnecte-toi.');
+  if (!session) {
+    if (await isDeletedAccountSession(token, context.env.JWT_SECRET, context.env.DB)) {
+      throw new ApiError(401, 'ACCOUNT_DELETED', 'Ce compte a été supprimé.');
+    }
+    throw new ApiError(401, 'UNAUTHORIZED', 'Ta session a expiré. Reconnecte-toi.');
+  }
   context.set('authUserId', session.userId);
   context.set('authTokenVersion', session.tokenVersion);
   context.set('authRole', session.role);

@@ -5,7 +5,7 @@
   Permissions-Policy: camera=(self), microphone=(self), geolocation=()
   Content-Security-Policy: upgrade-insecure-requests; frame-ancestors 'none'
 
-/index.html
+/*
   Cache-Control: no-cache, no-store, must-revalidate
 
 /_expo/static/*

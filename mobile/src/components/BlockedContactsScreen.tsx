@@ -155,11 +155,6 @@ export function BlockedContactsScreen() {
           />
         ) : (
           <ScrollView contentContainerStyle={{ padding: spacing.md, gap: spacing.xs, paddingBottom: spacing.xxl }}>
-            {isOnline === false ? (
-              <Text style={{ padding: spacing.md, color: colors.mutedText, fontSize: typography.caption }}>
-                Liste enregistrée sur cet appareil · reconnecte-toi pour la mettre à jour.
-              </Text>
-            ) : null}
             {contacts.map((contact) => (
               <View
                 key={contact.userId}

@@ -1,4 +1,5 @@
 import { conversationApi } from '../api/client';
+import { fetchSessionResource } from '../store/sessionLifecycle';
 import {
   getCachedMedia,
   getPendingImageSource,
@@ -11,7 +12,7 @@ const savedMedia = new Set<string>();
 const activeSaves = new Map<string, Promise<GallerySaveResult>>();
 
 async function fetchMediaBlob(uri: string): Promise<Blob> {
-  const response = await fetch(uri);
+  const response = await fetchSessionResource(uri);
   if (!response.ok) throw new Error(`Media download failed (HTTP ${response.status}).`);
   return response.blob();
 }
@@ -38,7 +39,7 @@ async function saveNewMedia(
       if (cachedUri) {
         blob = await fetchMediaBlob(cachedUri);
       } else {
-        if (!online) throw new Error('Media is not cached and the device is offline.');
+        if (!online) throw new Error('Media is not cached on this device.');
         if (!accessToken) throw new Error('Sign in to download this media.');
         const signed = await conversationApi.getMediaUrl(media.mediaId, accessToken);
         onProgress?.(null);

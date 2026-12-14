@@ -1,6 +1,7 @@
 import { Pressable, Text, View } from 'react-native';
 import { radii, spacing, typography } from '../theme/tokens';
 import { useTheme } from '../theme/ThemeProvider';
+import { useSessionLifecycleStore } from '../store/sessionLifecycle';
 
 type ToastProps = {
   message: string;
@@ -8,11 +9,20 @@ type ToastProps = {
   tone?: 'success' | 'error' | 'info';
   actionLabel?: string;
   onAction?: () => void;
+  allowAfterSessionEnd?: boolean;
 };
 
-export function Toast({ message, visible, tone = 'info', actionLabel, onAction }: ToastProps) {
+export function Toast({
+  message,
+  visible,
+  tone = 'info',
+  actionLabel,
+  onAction,
+  allowAfterSessionEnd = false,
+}: ToastProps) {
   const { colors } = useTheme();
-  if (!visible) return null;
+  const sessionEnded = useSessionLifecycleStore((state) => state.sessionEnded);
+  if (!visible || (sessionEnded && !allowAfterSessionEnd)) return null;
   const background = tone === 'error' ? colors.danger : tone === 'success' ? colors.primary : colors.text;
   const foreground =
     tone === 'error' ? colors.onDanger : tone === 'success' ? colors.onPrimary : colors.background;

@@ -19,6 +19,7 @@ import {
 } from '../data/localDatabase';
 import { registerRealtimeMessageSender, wakeSync } from '../data/syncService';
 import { updateServerClock } from '../lib/dateTime';
+import { isSessionTerminated, useSessionLifecycleStore } from '../store/sessionLifecycle';
 
 export type RealtimeConnectionStatus = 'connecting' | 'connected' | 'offline';
 type EventListener = (event: ConversationSocketEvent) => void | Promise<void>;
@@ -102,6 +103,7 @@ function getRealtimeDeviceId(): Promise<string> {
         } else {
           await SecureStore.setItemAsync(realtimeDeviceIdKey, deviceId);
         }
+
         return deviceId;
       } catch (error) {
         console.warn('Impossible de conserver l’identifiant de cet appareil pour le temps réel.', error);
@@ -124,12 +126,46 @@ class RealtimeSocketManager {
   private onlineListener?: () => void;
   private offlineListener?: () => void;
 
+  stopAllForSessionTermination(): void {
+    for (const connection of this.connections.values()) {
+      connection.generation += 1;
+      connection.connectAbortController?.abort();
+      connection.connectAbortController = undefined;
+      if (connection.retryTimer) clearTimeout(connection.retryTimer);
+      if (connection.receiptTimer) clearTimeout(connection.receiptTimer);
+      connection.retryTimer = undefined;
+      connection.receiptTimer = undefined;
+      this.clearHeartbeat(connection);
+      this.resolvePendingMessageSends(connection);
+      connection.subscribers.clear();
+      const socket = connection.socket;
+      connection.socket = undefined;
+      if (socket && socket.readyState < WebSocket.CLOSING) {
+        connection.closeInitiator = 'account-deleted';
+        socket.close(1000, 'Account deleted');
+      }
+    }
+    this.connections.clear();
+    this.presenceStates.clear();
+    this.stopLifecycleListenersIfUnused();
+  }
+
+  async clearDeviceIdentity(): Promise<void> {
+    realtimeDeviceIdPromise = undefined;
+    if (Platform.OS === 'web') {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(realtimeDeviceIdKey);
+      return;
+    }
+    await SecureStore.deleteItemAsync(realtimeDeviceIdKey);
+  }
+
   subscribeInbox(
     userId: string,
     accessToken: string,
     onEvent: EventListener,
     onStatus?: StatusListener,
   ): () => void {
+    if (isSessionTerminated()) return () => {};
     this.startLifecycleListeners();
     let connection = this.connections.get(userId);
     if (!connection) {
@@ -476,7 +512,7 @@ class RealtimeSocketManager {
       socket.onclose = (event) => {
         if (connection.socket !== socket) return;
         const closedAt = Date.now();
-        if (![1000, 1001, 4001, 4002, 4003].includes(event.code)) {
+        if (![1000, 1001, 4001, 4002, 4003, 4004].includes(event.code)) {
           console.warn('La connexion temps réel a été fermée de façon inattendue.', {
             connectionId: connection.connectionId,
             code: event.code,
@@ -493,6 +529,10 @@ class RealtimeSocketManager {
         connection.closeInitiator = undefined;
         this.clearHeartbeat(connection);
         this.resolvePendingMessageSends(connection);
+        if (event.code === 4004) {
+          useSessionLifecycleStore.getState().reportRemoteAccountDeletion();
+          return;
+        }
         this.notifyStatus(connection, 'offline');
         this.scheduleReconnect(connection);
       };

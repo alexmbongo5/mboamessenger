@@ -3,11 +3,14 @@ import { File as ExpoFile } from 'expo-file-system';
 import { AppState } from 'react-native';
 import { useAuthStore, type AuthUser } from '../store/auth';
 import { useSyncStore } from '../store/sync';
+import { useSessionLifecycleStore } from '../store/sessionLifecycle';
 import {
   ApiClientError,
+  blocksApi,
   conversationApi,
   getApiErrorMessage,
   postsApi,
+  reportsApi,
   probeApiConnectivity,
   storyApi,
   syncApi,
@@ -50,9 +53,11 @@ import {
   storeLocalUser,
   updateQueuedMessage,
   enqueuePostOperation,
+  enqueueReport,
   getCachedPosts,
   getCachedPostComments,
   getPostOutbox,
+  getReportOutbox,
   cacheMedia,
   removeCachedMedia,
   retainCachedPosts,
@@ -60,9 +65,11 @@ import {
   removePendingVideo,
   removeStoryPublishOutbox,
   removePostOutboxItem,
+  removeReportOutboxItem,
   saveCachedPost,
   saveCachedPostComments,
   type PostOutboxItem,
+  type ReportOutboxItem,
   type StoryPublishOutboxItem,
 } from './localDatabase';
 import { preparePostMedia } from '../lib/posts/mediaPipeline';
@@ -122,6 +129,10 @@ function isTransientApiFailure(error: unknown): boolean {
 
 function handleExpiredSession(error: unknown): boolean {
   if (!(error instanceof ApiClientError) || error.status !== 401) return false;
+  if (error.code === 'ACCOUNT_DELETED') {
+    useSessionLifecycleStore.getState().reportRemoteAccountDeletion();
+    return true;
+  }
   useAuthStore.getState().clearSession();
   return true;
 }
@@ -432,6 +443,9 @@ export async function stopOfflineSync(): Promise<void> {
   syncUserId = undefined;
   activeSync = undefined;
   activeController?.abort();
+  for (const controller of uploadControllers.values()) controller.abort();
+  uploadControllers.clear();
+  syncRequestedWhileActive = false;
   removeNetworkListener?.();
   removeNetworkListener = undefined;
   removeAppStateListener?.();
@@ -458,6 +472,7 @@ async function runSync(): Promise<void> {
   useSyncStore.getState().setSyncing(true);
   let completed = false;
   try {
+    await flushReportOutbox(controller.signal);
     await flushPostOutbox(controller.signal);
     await flushStoryOutbox(controller.signal);
     await flushStoryPublishOutbox(controller.signal);
@@ -885,6 +900,44 @@ async function flushDeletionOutbox(signal: AbortSignal): Promise<void> {
         wakeSync();
       }, delay);
       console.warn('Suppression reportée ; elle sera synchronisée au retour du réseau.', error);
+      break;
+    }
+  }
+}
+
+async function flushReportOutbox(signal: AbortSignal): Promise<void> {
+  if (!accessToken || !syncUserId || !networkIsAvailable) return;
+  for (const item of await getReportOutbox(syncUserId)) {
+    if (!networkIsAvailable || signal.aborted) return;
+    if (item.nextAttemptAt > Date.now()) {
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        wakeSync();
+      }, item.nextAttemptAt - Date.now());
+      continue;
+    }
+    try {
+      await reportsApi.create(item.submission, accessToken);
+      if (item.submission.blockAfter && item.submission.targetType === 'user') {
+        await blocksApi.block(item.submission.targetId, accessToken);
+      }
+      await removeReportOutboxItem(item.id);
+    } catch (error) {
+      if (handleExpiredSession(error)) return;
+      const attempts = item.attempts + 1;
+      const delay = Math.min(1000 * 2 ** Math.min(attempts - 1, 10), 60 * 60_000);
+      await enqueueReport({
+        ...item,
+        attempts,
+        nextAttemptAt: Date.now() + delay,
+      });
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        wakeSync();
+      }, delay);
+      console.warn('Report transmission is deferred until a retry.', error);
       break;
     }
   }

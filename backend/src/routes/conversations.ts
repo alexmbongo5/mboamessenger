@@ -2392,7 +2392,8 @@ conversationRoutes.post('/:conversationId/messages', async (context) => {
        WHERE ? IS NULL OR EXISTS (
          SELECT 1 FROM messages WHERE id = ? AND conversation_id = ?
        )
-       ON CONFLICT(conversation_id, sender_id, client_message_id) DO NOTHING`,
+       ON CONFLICT(conversation_id, sender_id, client_message_id) DO NOTHING
+       RETURNING id`,
     ).bind(
       id,
       conversationId,
@@ -2458,6 +2459,7 @@ conversationRoutes.post('/:conversationId/messages', async (context) => {
   if (result.some((item) => !item.success)) {
     throw new ApiError(500, 'DATABASE_ERROR', 'Impossible d’enregistrer ce message.');
   }
+  const messageWasInserted = !existing && (result[0]?.meta.changes ?? 0) > 0;
   for (const participant of restoredParticipants?.results ?? []) {
     await publishConversationState(
       context.env,
@@ -2548,18 +2550,20 @@ conversationRoutes.post('/:conversationId/messages', async (context) => {
         clientMessageId: input.clientMessageId,
       },
     });
-    context.executionCtx.waitUntil(
-      scheduleMessageDeliveryPush(context.env, {
-        conversationId,
-        messageId: record.id,
-        senderId: userId,
-        sequence: record.seq,
-        type: input.type,
-        text: input.text,
-      }).catch((error: unknown) => {
-        console.error('Message push notifications could not be delivered.', error);
-      }),
-    );
+    if (messageWasInserted) {
+      context.executionCtx.waitUntil(
+        scheduleMessageDeliveryPush(context.env, {
+          conversationId,
+          messageId: record.id,
+          senderId: userId,
+          sequence: record.seq,
+          type: input.type,
+          text: input.text,
+        }).catch((error: unknown) => {
+          console.error('Message push notifications could not be delivered.', error);
+        }),
+      );
+    }
   }
   return context.json({ data: { message: toMessage(record) } }, 201);
 });

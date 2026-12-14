@@ -327,7 +327,9 @@ describe('account deletion route', () => {
       method: 'DELETE',
       headers: await authenticatedHeaders(),
       body: JSON.stringify({ password: 'account-password' }),
-    }, bindings);
+    }, bindings, {
+      waitUntil: (promise: Promise<unknown>) => { void promise; },
+    } as ExecutionContext);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ data: { deleted: true } });
   });

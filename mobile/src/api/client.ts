@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import Constants from 'expo-constants';
 import { File as ExpoFile, UploadType } from 'expo-file-system';
 import * as Crypto from 'expo-crypto';
 import { Platform } from 'react-native';
@@ -11,6 +12,8 @@ import {
   storySchema,
 } from './storySyncSchemas';
 import { COOKIE_SESSION_ACCESS_TOKEN, useAuthStore } from '../store/auth';
+import { fetchSessionResource, isSessionTerminated } from '../store/sessionLifecycle';
+import { useSessionLifecycleStore } from '../store/sessionLifecycle';
 import type {
   Story,
   StoryFeed,
@@ -212,6 +215,37 @@ const adminGroupsResponseSchema = z.object({
     title: z.string(),
     memberCount: z.number().int().nonnegative(),
   })) }),
+});
+const adminReportSchema = z.object({
+  id: z.string(),
+  reporterId: z.string(),
+  reporterUsername: z.string(),
+  targetType: z.enum(['user', 'post', 'comment', 'story', 'message']),
+  targetId: z.string(),
+  targetUserId: z.string().nullable(),
+  targetUsername: z.string(),
+  targetDisplayName: z.string(),
+  targetAvatarUrl: z.string().nullable(),
+  reason: z.string(),
+  comment: z.string().nullable(),
+  conversationId: z.string().nullable(),
+  blockAfter: z.boolean(),
+  appVersion: z.string(),
+  platform: z.enum(['android', 'ios', 'web']),
+  status: z.enum(['new', 'in_progress', 'treated']),
+  duplicateCount: z.number().int().positive(),
+  createdAt: z.string(),
+});
+const adminReportsResponseSchema = z.object({
+  data: z.object({ reports: z.array(adminReportSchema) }),
+});
+const adminReportDetailResponseSchema = z.object({
+  data: z.object({
+    report: adminReportSchema.extend({ evidenceMessages: z.unknown() }),
+  }),
+});
+const reportCreateResponseSchema = z.object({
+  data: z.object({ reportId: z.string(), merged: z.boolean() }),
 });
 const blockedContactSchema = z.object({
   userId: z.string().min(1),
@@ -641,6 +675,33 @@ export type BlockedContact = z.infer<typeof blockedContactSchema>;
 export type Post = z.infer<typeof postSchema>;
 export type PostMedia = z.infer<typeof postMediaSchema>;
 export type PostComment = z.infer<typeof postCommentSchema>;
+export type AdminReport = z.infer<typeof adminReportSchema>;
+export type ReportEvidenceMessage = {
+  id: string;
+  senderId: string;
+  text: string;
+  createdAt: string;
+  media: Array<{
+    id: string;
+    type: 'image' | 'video' | 'audio' | 'document';
+    mimeType: string;
+    fileName: string | null;
+    caption: string | null;
+  }>;
+};
+export type ReportSubmission = {
+  idempotencyKey: string;
+  targetType: 'user' | 'post' | 'comment' | 'story' | 'message';
+  targetId: string;
+  reason: 'spam' | 'harassment_threats' | 'inappropriate_sexual' | 'scam_fraud' | 'impersonation' | 'illegal_content' | 'other';
+  comment: string | null;
+  conversationId: string | null;
+  blockAfter: boolean;
+  attachMessages: boolean;
+  evidenceMessages?: ReportEvidenceMessage[];
+  appVersion: string;
+  platform: 'android' | 'ios' | 'web';
+};
 export type AuthSession = {
   accessToken: string;
   user: ApiUser;
@@ -680,6 +741,20 @@ type ClientActionDiagnosticDetails = {
 };
 
 const actionRequestCounts = new Map<string, number>();
+const activeRequestControllers = new Set<AbortController>();
+const activeUploadRequests = new Set<XMLHttpRequest>();
+
+export function cancelInFlightApiRequests(): void {
+  for (const controller of activeRequestControllers) controller.abort();
+  for (const upload of activeUploadRequests) upload.abort();
+}
+
+export function trackClientUpload<T extends XMLHttpRequest>(upload: T): T {
+  activeUploadRequests.add(upload);
+  upload.addEventListener('loadend', () => activeUploadRequests.delete(upload), { once: true });
+  if (isSessionTerminated()) upload.abort();
+  return upload;
+}
 
 export function beginClientAction(name: ClientActionName): ClientActionDiagnostic {
   const action = { id: __DEV__ ? Crypto.randomUUID() : '', name };
@@ -809,6 +884,7 @@ export function reportUnexpectedClientError(
   operation: string,
   context?: { componentStack?: string | null },
 ): string {
+  if (isSessionTerminated()) return '';
   const incidentId = Crypto.randomUUID();
   const errorDetails = error instanceof Error
     ? {
@@ -833,6 +909,7 @@ export function reportUnexpectedClientError(
 }
 
 export function getApiErrorMessage(error: unknown, operation: string): string {
+  if (isSessionTerminated()) return '';
   const category = classifyApiError(error);
   if (category === 'network') return '';
   if (error instanceof ApiClientError) {
@@ -917,9 +994,10 @@ function configureWebUploadRequest(xhr: XMLHttpRequest, url: string): void {
 
 export async function probeApiConnectivity(): Promise<boolean> {
   const controller = new AbortController();
+  activeRequestControllers.add(controller);
   const timeout = setTimeout(() => controller.abort(), 5_000);
   try {
-    const response = await fetch(`${getApiBaseUrl()}/api/health`, {
+    const response = await fetchSessionResource(`${getApiBaseUrl()}/api/health`, {
       method: 'GET',
       headers: { Accept: 'application/json' },
       signal: controller.signal,
@@ -936,6 +1014,7 @@ export async function probeApiConnectivity(): Promise<boolean> {
     throw error;
   } finally {
     clearTimeout(timeout);
+    activeRequestControllers.delete(controller);
   }
 }
 
@@ -951,6 +1030,9 @@ async function request<T>(
     diagnosticAction?: ClientActionDiagnostic;
   } = {},
 ): Promise<T> {
+  if (isSessionTerminated()) {
+    throw new ApiClientError('REQUEST_ABORTED', 'La session est terminée.', 0);
+  }
   const headers = new Headers({
     Accept: 'application/json',
     'Accept-Language': i18n.language,
@@ -972,6 +1054,7 @@ async function request<T>(
   const startedAt = Date.now();
   const actionRequestNumber = beginActionRequest(options.diagnosticAction, method, requestPath);
   const controller = new AbortController();
+  activeRequestControllers.add(controller);
   let timedOut = false;
   const timeout = setTimeout(() => {
     timedOut = true;
@@ -988,7 +1071,7 @@ async function request<T>(
   try {
     let response: Response;
     try {
-      response = await fetch(requestUrl, {
+      response = await fetchSessionResource(requestUrl, {
         method,
         headers,
         body: options.body === undefined
@@ -1080,6 +1163,9 @@ async function request<T>(
     if (!response.ok) {
       const errorResponse = errorResponseSchema.safeParse(payload);
       if (errorResponse.success) {
+        if (errorResponse.data.error.code === 'ACCOUNT_DELETED') {
+          useSessionLifecycleStore.getState().reportRemoteAccountDeletion();
+        }
         throw new ApiClientError(
           errorResponse.data.error.code,
           errorResponse.data.error.message,
@@ -1165,6 +1251,7 @@ async function request<T>(
     }
     clearTimeout(timeout);
     options.signal?.removeEventListener('abort', abortRequest);
+    activeRequestControllers.delete(controller);
   }
 }
 
@@ -1265,7 +1352,7 @@ async function uploadStoryBlob(
   let blob = file;
   if (!blob) {
     try {
-      const response = await fetch(uri, { signal });
+      const response = await fetchSessionResource(uri, { signal });
       if (!response.ok) {
         throw new ApiClientError('STORY_MEDIA_READ_FAILED', 'Impossible de lire le média sélectionné.', response.status);
       }
@@ -1284,7 +1371,7 @@ async function uploadStoryBlob(
   if (blob.size > maxBytes) throw new ApiClientError('STORY_MEDIA_TOO_LARGE', 'Le média dépasse la limite autorisée.');
   actionRequestNumber = beginActionRequest(diagnosticAction, 'PUT', path);
   return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
+    const xhr = trackClientUpload(new XMLHttpRequest());
     const cleanup = () => signal?.removeEventListener('abort', abort);
     const abort = () => {
       xhr.abort();
@@ -1639,7 +1726,7 @@ export const profileApi = {
     } else {
       let blob: Blob;
       try {
-        const imageResponse = await fetch(uri);
+        const imageResponse = await fetchSessionResource(uri);
         if (!imageResponse.ok) {
           throw new ApiClientError('AVATAR_READ_FAILED', 'Impossible de lire la photo sélectionnée.', imageResponse.status);
         }
@@ -1655,7 +1742,7 @@ export const profileApi = {
       actionRequestNumber = beginActionRequest(diagnosticAction, upload.method, uploadPath);
       let response: Response;
       try {
-        response = await fetch(upload.uploadUrl, {
+        response = await fetchSessionResource(upload.uploadUrl, {
           method: upload.method,
           headers: {
             'Content-Type': upload.contentType,
@@ -1796,6 +1883,24 @@ export const usersApi = {
 };
 
 export const adminApi = {
+  async listReports(accessToken: string) {
+    return (await request('/api/admin/reports', adminReportsResponseSchema, { accessToken })).reports;
+  },
+
+  async getReport(reportId: string, accessToken: string) {
+    return (await request(
+      `/api/admin/reports/${encodeURIComponent(reportId)}`,
+      adminReportDetailResponseSchema,
+      { accessToken },
+    )).report;
+  },
+
+  async updateReportStatus(reportId: string, status: AdminReport['status'], accessToken: string) {
+    return request(`/api/admin/reports/${encodeURIComponent(reportId)}`, z.object({
+      data: z.object({ reportId: z.string(), status: z.enum(['new', 'in_progress', 'treated']) }),
+    }), { method: 'PATCH', body: { status }, accessToken });
+  },
+
   async searchUsers(query: string, accessToken: string) {
     const params = new URLSearchParams({ q: query.trim() });
     return (await request(`/api/admin/users?${params}`, adminUsersResponseSchema, { accessToken })).users;
@@ -1948,12 +2053,12 @@ async function uploadPostFile(
     return;
   }
 
-  const fileBlob = blob ?? await fetch(uri).then(async (response) => {
+  const fileBlob = blob ?? await fetchSessionResource(uri).then(async (response) => {
     if (!response.ok) throw new ApiClientError('POST_MEDIA_READ_FAILED', 'Impossible de lire le média sélectionné.');
     return response.blob();
   });
   await new Promise<void>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
+    const xhr = trackClientUpload(new XMLHttpRequest());
     xhr.open('PUT', url);
     configureWebUploadRequest(xhr, url);
     xhr.setRequestHeader('Content-Type', mimeType);
@@ -2083,7 +2188,25 @@ export const postsApi = {
   async report(postId: string, reason: string, accessToken: string) {
     return request(`/api/posts/${encodeURIComponent(postId)}/report`, z.object({
       data: z.object({ reported: z.literal(true) }),
-    }), { method: 'POST', body: { reason }, accessToken });
+    }), {
+      method: 'POST',
+      body: {
+        reason,
+        platform: Platform.OS === 'android' || Platform.OS === 'ios' ? Platform.OS : 'web',
+        appVersion: Constants.expoConfig?.version ?? '',
+      },
+      accessToken,
+    });
+  },
+};
+
+export const reportsApi = {
+  async create(input: ReportSubmission, accessToken: string) {
+    return request('/api/reports', reportCreateResponseSchema, {
+      method: 'POST',
+      body: input,
+      accessToken,
+    });
   },
 };
 
@@ -2393,7 +2516,7 @@ export const conversationApi = {
     } else {
       let response: Response;
       try {
-        response = await fetch(uri, { signal });
+        response = await fetchSessionResource(uri, { signal });
       } catch (error) {
         if (signal?.aborted) throw error;
         throw new ApiClientError('AVATAR_READ_FAILED', 'Impossible de lire la photo sélectionnée.');
@@ -2451,7 +2574,7 @@ export const conversationApi = {
       }
     } else if (webBlob) {
       await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
+        const xhr = trackClientUpload(new XMLHttpRequest());
         const cleanup = () => signal?.removeEventListener('abort', abort);
         const abort = () => xhr.abort();
         xhr.open(signedUpload.method, signedUpload.uploadUrl);
@@ -2666,7 +2789,7 @@ export const conversationApi = {
       } else {
         let response: Response;
         try {
-          response = await fetch(audio.uri, { signal });
+          response = await fetchSessionResource(audio.uri, { signal });
         } catch (error) {
           if (error instanceof TypeError) {
             throw new ApiClientError('AUDIO_READ_FAILED', 'Impossible de lire l’enregistrement vocal du navigateur.');
@@ -2731,7 +2854,7 @@ export const conversationApi = {
       }
     } else if (webBlob) {
       await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
+        const xhr = trackClientUpload(new XMLHttpRequest());
         const abort = () => xhr.abort();
         xhr.open(signedUpload.method, signedUpload.uploadUrl);
         configureWebUploadRequest(xhr, signedUpload.uploadUrl);
@@ -2790,7 +2913,7 @@ export const conversationApi = {
       }
       size = nativeFile.size;
     } else if (!blob) {
-      const response = await fetch(image.uri, { signal });
+      const response = await fetchSessionResource(image.uri, { signal });
       if (!response.ok) throw new ApiClientError('IMAGE_READ_FAILED', 'Impossible de lire la photo sélectionnée.', response.status);
       blob = await response.blob();
       size = blob.size;
@@ -2843,7 +2966,7 @@ export const conversationApi = {
       }
     } else if (blob) {
       await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
+        const xhr = trackClientUpload(new XMLHttpRequest());
         const abort = () => xhr.abort();
         xhr.open(upload.method, upload.uploadUrl);
         configureWebUploadRequest(xhr, upload.uploadUrl);
@@ -2904,7 +3027,7 @@ export const conversationApi = {
       }
       size = nativeFile.size;
     } else if (!blob) {
-      const response = await fetch(video.uri, { signal });
+      const response = await fetchSessionResource(video.uri, { signal });
       if (!response.ok) throw new ApiClientError('VIDEO_READ_FAILED', 'Impossible de lire la vidéo sélectionnée.', response.status);
       blob = await response.blob();
       size = blob.size;
@@ -2969,7 +3092,7 @@ export const conversationApi = {
       }
     } else if (blob) {
       await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
+        const xhr = trackClientUpload(new XMLHttpRequest());
         const abort = () => xhr.abort();
         xhr.open(upload.method, upload.uploadUrl);
         configureWebUploadRequest(xhr, upload.uploadUrl);
@@ -3009,7 +3132,7 @@ export const conversationApi = {
       thumbnailSize = thumbnailFile.size;
     } else {
       if (!thumbnailBlob) {
-        const response = await fetch(video.thumbnailUri, { signal });
+        const         response = await fetchSessionResource(video.thumbnailUri, { signal });
         if (!response.ok) throw new ApiClientError('VIDEO_THUMBNAIL_READ_FAILED', 'Impossible de lire la miniature vidéo.');
         thumbnailBlob = await response.blob();
       }
@@ -3034,7 +3157,7 @@ export const conversationApi = {
       }
     } else if (thumbnailBlob) {
       await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
+        const xhr = trackClientUpload(new XMLHttpRequest());
         const abort = () => xhr.abort();
         xhr.open('PUT', upload.thumbnailUploadUrl);
         configureWebUploadRequest(xhr, upload.thumbnailUploadUrl);
@@ -3090,7 +3213,7 @@ export const conversationApi = {
       }
       size = nativeFile.size;
     } else if (!blob) {
-      const response = await fetch(document.uri, { signal });
+      const response = await fetchSessionResource(document.uri, { signal });
       if (!response.ok) throw new ApiClientError('DOCUMENT_READ_FAILED', 'Impossible de lire le document sélectionné.', response.status);
       blob = await response.blob();
       size = blob.size;
@@ -3147,7 +3270,7 @@ export const conversationApi = {
       }
     } else if (blob) {
       await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
+        const xhr = trackClientUpload(new XMLHttpRequest());
         const abort = () => xhr.abort();
         xhr.open(upload.method, upload.uploadUrl);
         configureWebUploadRequest(xhr, upload.uploadUrl);
@@ -3240,17 +3363,27 @@ export const pushApi = {
     token: string,
     platform: 'android' | 'ios',
     preferences: { showPreview: boolean; sound: boolean; vibration: boolean },
+    installationId: string,
+    previousToken: string | null,
     accessToken: string,
   ) {
     return request('/api/push/register', z.object({
       data: z.object({ registered: z.literal(true) }),
-    }), { method: 'POST', body: { token, platform, ...preferences }, accessToken });
+    }), {
+      method: 'POST',
+      body: { token, platform, ...preferences, installationId, ...(previousToken ? { previousToken } : {}) },
+      accessToken,
+    });
   },
 
-  async unregister(token: string, accessToken: string) {
+  async unregister(installationId: string | null, token: string | null, accessToken: string) {
     return request('/api/push/register', z.object({
       data: z.object({ registered: false }),
-    }), { method: 'DELETE', body: { token }, accessToken });
+    }), {
+      method: 'DELETE',
+      body: { ...(installationId ? { installationId } : {}), ...(token ? { token } : {}) },
+      accessToken,
+    });
   },
 };
 
@@ -3320,20 +3453,32 @@ export const storyApi = {
     accessToken: string,
   ): Promise<Story> {
     const storyId = Crypto.randomUUID();
-    const response = await request('/api/stories', z.object({
-      data: z.object({ story: storySchema }),
-    }), {
-      method: 'POST',
-      body: {
-        type: 'post',
-        postId: input.postId,
-        caption: input.caption ?? '',
-        backgroundColor: input.backgroundColor ?? '#155B45',
-        storyId,
-      },
-      accessToken,
-    });
-    return response.story;
+    try {
+      const response = await request('/api/stories', z.object({
+        data: z.object({ story: storySchema }),
+      }), {
+        method: 'POST',
+        body: {
+          type: 'post',
+          postId: input.postId,
+          caption: input.caption ?? '',
+          backgroundColor: input.backgroundColor ?? '#155B45',
+          storyId,
+        },
+        accessToken,
+      });
+      return response.story;
+    } catch (error) {
+      if (mayHaveCommitted(error)) {
+        try {
+          const published = await findPublishedStory(storyId, accessToken);
+          if (published) return published;
+        } catch (confirmationError) {
+          console.warn('Impossible de confirmer la publication de la story après une réponse ambiguë.', confirmationError);
+        }
+      }
+      throw error;
+    }
   },
 
   async createText(

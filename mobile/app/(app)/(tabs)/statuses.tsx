@@ -1,11 +1,12 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Text, View } from 'react-native';
-import { type ErrorBoundaryProps } from 'expo-router';
+import { Redirect, type ErrorBoundaryProps } from 'expo-router';
 import { StoriesScreen } from '../../../src/components/StoriesScreen';
 import { Button } from '../../../src/components/Button';
 import { useTheme } from '../../../src/theme/ThemeProvider';
 import { useSyncStore } from '../../../src/store/sync';
 import { refreshStoriesNow } from '../../../src/data/syncService';
+import { isSessionTerminated, useSessionLifecycleStore } from '../../../src/store/sessionLifecycle';
 
 type BoundaryProps = {
   children: ReactNode;
@@ -25,6 +26,7 @@ class StoriesErrorBoundary extends Component<BoundaryProps, BoundaryState> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
+    if (isSessionTerminated()) return;
     console.error('Erreur isolée dans l’onglet Statuts.', error, info.componentStack);
   }
 
@@ -39,6 +41,7 @@ class StoriesErrorBoundary extends Component<BoundaryProps, BoundaryState> {
   };
 
   render(): ReactNode {
+    if (isSessionTerminated()) return null;
     if (this.state.error) {
       return this.props.renderFallback(this.state.error, this.retry);
     }
@@ -88,6 +91,8 @@ export default function StatusesRoute() {
 
 export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   const { colors } = useTheme();
+  const sessionEnded = useSessionLifecycleStore((state) => state.sessionEnded);
+  if (sessionEnded) return <Redirect href="/(auth)/login" />;
   return (
     <View style={{ flex: 1, justifyContent: 'center', padding: 24, backgroundColor: colors.background }}>
       <Text style={{ color: colors.text, fontSize: 20, fontFamily: 'Inter_600SemiBold', marginBottom: 8 }}>

@@ -29,7 +29,6 @@
     "archived": {
       "title": "Keep chats archived",
       "loading": "Loading preference…",
-      "needsInternet": "Internet connection required to change this preference",
       "description": "New messages will not unarchive them"
     },
     "readReceipts": {
@@ -75,7 +74,23 @@
   },
   "help": {
     "contact": "Contact support",
-    "contactDescription": "Write to us by email"
+    "contactDescription": "Write to us by email",
+    "mailFallbackTitle": "No email app available",
+    "mailFallback": "Email us at {{email}}. You can copy this address.",
+    "copyEmail": "Copy address",
+    "emailCopied": "Address copied.",
+    "emailBodyIntro": "Describe the problem you experienced.",
+    "diagnosticsTitle": "Diagnostic information:",
+    "diagnosticUsername": "Username",
+    "diagnosticVersion": "App version",
+    "diagnosticSystem": "System",
+    "diagnosticModel": "Device model",
+    "diagnosticLanguage": "Language",
+    "systemWeb": "Web",
+    "notAvailable": "Not available",
+    "errors": {
+      "copyEmail": "Could not copy the email address."
+    }
   },
   "about": {
     "version": "Version {{version}}"
@@ -137,8 +152,10 @@
     "confirmLabel": "Type DELETE",
     "confirmWord": "DELETE",
     "confirmAction": "Delete permanently",
+    "retry": "Try again",
     "errors": {
       "confirmWord": "Type DELETE to confirm account deletion.",
+      "retry": "Unable to delete the account right now. Please try again.",
       "localDataClear": "Account deleted. Could not erase all data from this device."
     }
   },

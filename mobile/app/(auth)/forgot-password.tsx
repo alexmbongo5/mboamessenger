@@ -70,7 +70,7 @@ export default function ForgotPasswordScreen() {
   const errorFor = (error: unknown, fallback: string): string => {
     if (error instanceof ApiClientError) {
       if (['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'REQUEST_ABORTED', 'OFFLINE'].includes(error.code)) {
-        return t('forgot.offline');
+        return '';
       }
       if (error.code === 'RESET_RATE_LIMITED') return t('forgot.tooManyRequests');
       if (error.code === 'RESET_CODE_INVALID') return t('forgot.invalidCode');
@@ -92,7 +92,6 @@ export default function ForgotPasswordScreen() {
 
   const requestCode = async () => {
     if (!isOnline) {
-      setErrorMessage(t('forgot.offline'));
       return;
     }
     if (!identifierIsValid || submitting) return;
@@ -186,11 +185,6 @@ export default function ForgotPasswordScreen() {
               {step === 'code' ? t('forgot.codeTitle') : null}
               {step === 'password' ? t('forgot.passwordTitle') : null}
             </Text>
-            {!isOnline ? (
-              <Text accessibilityRole="alert" style={{ color: colors.danger, textAlign: 'center' }}>
-                {t('forgot.offline')}
-              </Text>
-            ) : null}
             {step === 'email' ? (
               <>
                 <Text style={{ color: colors.mutedText, fontSize: typography.secondary, textAlign: 'center', lineHeight: 22 }}>

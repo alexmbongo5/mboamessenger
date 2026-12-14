@@ -35,6 +35,7 @@ export function createHealthBindings(
     APP_ENV: 'production',
     CORS_ORIGINS: 'https://mboa-messenger.pages.dev,https://mboamessenger.com',
     CONVERSATIONS: {} as DurableObjectNamespace,
+    PUSH_DELIVERIES: {} as DurableObjectNamespace,
     STATUS_MEDIA: {} as R2Bucket,
     CF_VERSION_METADATA: {
       id: 'test-worker-version',

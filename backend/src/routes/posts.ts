@@ -5,6 +5,7 @@ import { ApiError } from '../errors';
 import { hasBlockRelation } from '../lib/blocks';
 import { sendPostActivityPushNotification } from '../lib/push-notifications';
 import { requireAuthentication } from './auth';
+import { recordPostReport } from './reports';
 
 const MiB = 1024 * 1024;
 const MAX_IMAGE_BYTES = 16 * MiB;
@@ -52,7 +53,11 @@ const postShareSchema = z.object({
   comment: z.string().trim().max(5000).default(''),
   idempotencyKey: z.string().uuid(),
 }).strict();
-const reportSchema = z.object({ reason: z.string().trim().min(1).max(500) }).strict();
+const reportSchema = z.object({
+  reason: z.string().trim().min(1).max(500),
+  platform: z.enum(['android', 'ios', 'web']).default('web'),
+  appVersion: z.string().trim().max(50).default(''),
+}).strict();
 
 type PostRecord = {
   id: string;
@@ -784,11 +789,26 @@ postsRoutes.post('/:id/report', requireAuthentication, async (context) => {
   const post = await requireVisiblePost(context.env, context.req.param('id'), userId);
   if (post.author_id === userId) throw new ApiError(400, 'REPORT_OWN_POST', 'Tu ne peux pas signaler ta propre publication.');
   const input = await readJson(context, reportSchema);
-  const result = await context.env.DB.prepare(
-    'INSERT OR IGNORE INTO post_reports (id, post_id, reporter_id, reason, created_at) VALUES (?, ?, ?, ?, ?)',
-  ).bind(crypto.randomUUID(), post.id, userId, input.reason, new Date().toISOString()).run();
-  if (!result.success) throw new ApiError(500, 'DATABASE_ERROR', 'Impossible d’enregistrer le signalement.');
-  if (result.meta.changes !== 1) throw new ApiError(409, 'ALREADY_REPORTED', 'Tu as déjà signalé cette publication.');
+  const reporter = await context.env.DB.prepare(
+    'SELECT username FROM users WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+  ).bind(userId).first<{ username: string }>();
+  if (!reporter) throw new ApiError(401, 'UNAUTHORIZED', 'Reconnecte-toi pour envoyer ce signalement.');
+  await recordPostReport(
+    context.env,
+    context.executionCtx,
+    userId,
+    reporter.username,
+    {
+      userId: post.author_id,
+      username: post.username,
+      displayName: post.display_name,
+      avatarUrl: post.avatar_url,
+      postId: post.id,
+    },
+    input.reason,
+    input.platform,
+    input.appVersion,
+  );
   return context.json({ data: { reported: true } }, 201);
 });
 

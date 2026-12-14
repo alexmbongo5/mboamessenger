@@ -333,6 +333,14 @@ export class ConversationHub {
       )
     `);
     this.state.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS pending_delivery_push_recipients (
+        message_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        PRIMARY KEY (message_id, user_id),
+        FOREIGN KEY (message_id) REFERENCES pending_delivery_pushes(message_id) ON DELETE CASCADE
+      )
+    `);
+    this.state.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS realtime_cache (
         cache_key TEXT PRIMARY KEY,
         cache_json TEXT NOT NULL,
@@ -704,7 +712,11 @@ export class ConversationHub {
       return new Response(null, { status: 204 });
     }
     if (request.method === 'POST' && url.pathname.endsWith('/conversations/revoke-user')) {
-      const input = z.object({ userId: z.string().min(1).max(100) })
+      const input = z.object({
+        userId: z.string().min(1).max(100),
+        code: z.union([z.literal(4001), z.literal(4004)]).default(4001),
+        reason: z.string().min(1).max(120).default('Session expired'),
+      })
         .safeParse(await request.json().catch((error: unknown) => {
           if (error instanceof SyntaxError) return null;
           throw error;
@@ -720,9 +732,35 @@ export class ConversationHub {
           'userId' in attachment &&
           attachment.userId === input.data.userId
         ) {
-          this.closeSocket(socket, 4001, 'Session expired', 'session-revoked');
+          this.closeSocket(
+            socket,
+            input.data.code,
+            input.data.reason,
+            input.data.code === 4004 ? 'account-deleted' : 'session-revoked',
+          );
           closedSockets += 1;
         }
+      }
+      if (input.data.code === 4004) {
+        const userId = input.data.userId;
+        this.state.storage.sql.exec('DELETE FROM receipt_cursors WHERE user_id = ?', userId);
+        this.state.storage.sql.exec('DELETE FROM delivery_receipt_rate_limits WHERE user_id = ?', userId);
+        this.state.storage.sql.exec('DELETE FROM receipt_aggregate_cursors WHERE sender_id = ?', userId);
+        this.state.storage.sql.exec('DELETE FROM receipt_messages WHERE sender_id = ?', userId);
+        this.state.storage.sql.exec('DELETE FROM pending_messages WHERE sender_id = ?', userId);
+        this.state.storage.sql.exec('DELETE FROM sender_message_outbox WHERE sender_id = ?', userId);
+        this.state.storage.sql.exec(
+          'DELETE FROM pending_delivery_push_recipients WHERE user_id = ?',
+          userId,
+        );
+        this.state.storage.sql.exec(
+          `DELETE FROM pending_delivery_pushes
+           WHERE sender_id = ? OR NOT EXISTS (
+             SELECT 1 FROM pending_delivery_push_recipients
+             WHERE pending_delivery_push_recipients.message_id = pending_delivery_pushes.message_id
+           )`,
+          userId,
+        );
       }
       return Response.json({ closedSockets });
     }
@@ -2128,17 +2166,41 @@ export class ConversationHub {
 
     for (const push of due) {
       try {
-        const recipients = await this.getConversationRecipients(push.conversation_id);
+        const recipients = new Set(await this.getConversationRecipients(push.conversation_id));
+        let queuedRecipients = this.state.storage.sql.exec<{ user_id: string }>(
+          'SELECT user_id FROM pending_delivery_push_recipients WHERE message_id = ?',
+          push.message_id,
+        ).toArray().map(({ user_id }) => user_id);
+        if (!queuedRecipients.length) {
+          queuedRecipients = [...recipients].filter((userId) => userId !== push.sender_id);
+          for (const userId of queuedRecipients) {
+            this.state.storage.sql.exec(
+              `INSERT OR IGNORE INTO pending_delivery_push_recipients (message_id, user_id)
+               VALUES (?, ?)`,
+              push.message_id,
+              userId,
+            );
+          }
+        }
         const delivered = new Set(this.state.storage.sql.exec<{ user_id: string }>(
           `SELECT user_id FROM receipt_cursors
            WHERE conversation_id = ? AND delivered_seq >= ?`,
           push.conversation_id,
           push.sequence,
         ).toArray().map(({ user_id }) => user_id));
-        const pendingRecipients = recipients.filter((userId) =>
-          userId !== push.sender_id && !delivered.has(userId));
+        const pendingRecipients = queuedRecipients.filter((userId) =>
+          recipients.has(userId) && !delivered.has(userId));
+        const removedRecipients = queuedRecipients.filter((userId) =>
+          !recipients.has(userId) || delivered.has(userId));
+        for (const userId of removedRecipients) {
+          this.state.storage.sql.exec(
+            'DELETE FROM pending_delivery_push_recipients WHERE message_id = ? AND user_id = ?',
+            push.message_id,
+            userId,
+          );
+        }
         if (pendingRecipients.length) {
-          const accepted = await sendMessagePushNotifications(this.env, {
+          const result = await sendMessagePushNotifications(this.env, {
             conversationId: push.conversation_id,
             messageId: push.message_id,
             senderId: push.sender_id,
@@ -2147,12 +2209,29 @@ export class ConversationHub {
             text: push.body,
             recipientIds: pendingRecipients,
           });
-          if (!accepted) throw new Error('Expo did not accept all message delivery pushes.');
+          for (const userId of result.acceptedRecipientIds) {
+            this.state.storage.sql.exec(
+              'DELETE FROM pending_delivery_push_recipients WHERE message_id = ? AND user_id = ?',
+              push.message_id,
+              userId,
+            );
+          }
+          if (result.failedRecipientIds.length) {
+            throw new Error('Expo did not accept all message delivery pushes.');
+          }
         }
-        this.state.storage.sql.exec(
-          'DELETE FROM pending_delivery_pushes WHERE message_id = ?',
+        const remaining = this.state.storage.sql.exec<{ count: number }>(
+          'SELECT COUNT(*) AS count FROM pending_delivery_push_recipients WHERE message_id = ?',
           push.message_id,
-        );
+        ).toArray()[0]?.count ?? 0;
+        if (remaining === 0) {
+          this.state.storage.sql.exec(
+            'DELETE FROM pending_delivery_pushes WHERE message_id = ?',
+            push.message_id,
+          );
+        } else {
+          throw new Error('Some message delivery pushes still require retry.');
+        }
       } catch (error) {
         const attempts = push.attempts + 1;
         const retryAt = Date.now() + Math.min(60_000, 1000 * 2 ** Math.min(attempts, 6));
@@ -2441,7 +2520,7 @@ export class ConversationHub {
             && !connected.conversationId;
         }).length
       : undefined;
-    if (![1000, 1001, 4001, 4002, 4003].includes(code)) {
+    if (![1000, 1001, 4001, 4002, 4003, 4004].includes(code)) {
       console.warn('An unexpected conversation WebSocket closure occurred.', {
         connectionId: isSocketAttachment(attachment) ? attachment.connectionId : undefined,
         clientConnectionId: isSocketAttachment(attachment) ? attachment.clientConnectionId : undefined,

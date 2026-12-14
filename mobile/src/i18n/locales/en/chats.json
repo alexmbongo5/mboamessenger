@@ -22,7 +22,32 @@
     "unblockConfirm": "Unblock",
     "deleteTitle": "Delete this conversation?",
     "deleteMessage": "It will disappear from your list and reappear if a new message arrives.",
-    "deleteConfirm": "Delete"
+    "deleteConfirm": "Delete",
+    "report": "Report",
+    "reportAndBlock": "Report and block",
+    "reportTitle": "Report this account",
+    "reportReason": "Choose a reason",
+    "reportReasons": {
+      "spam": "Spam",
+      "harassment_threats": "Harassment or threats",
+      "inappropriate_sexual": "Inappropriate or sexual content",
+      "scam_fraud": "Scam or fraud",
+      "impersonation": "Impersonation",
+      "illegal_content": "Illegal content",
+      "other": "Other"
+    },
+    "reportComment": "Optional comment",
+    "reportAttachMessages": "Attach this conversation’s latest messages for the administrator",
+    "reportAttachDetails": "If selected, the administrator will receive a copy of the text and media references from up to the 10 latest messages. The reported contact will not be notified.",
+    "reportSending": "Sending report…",
+    "reportSend": "Send",
+    "reportSent": "Thanks, your report was sent.",
+    "reportQueued": "Report saved. It will be sent when the network is back.",
+    "reportError": "The report could not be sent.",
+    "reportRetry": "Try again",
+    "reportClose": "Close",
+    "reportBlockConfirmation": "Thanks, your report was sent and the contact was blocked.",
+    "reportBlockError": "The report was sent, but blocking failed. Try again from the contact details."
   },
   "presence": {
     "typing": "typing…",

@@ -12,10 +12,10 @@ import {
 import {
   Inter_700Bold,
 } from '@expo-google-fonts/inter/700Bold';
-import { Stack, useRouter } from 'expo-router';
+import { Redirect, Stack, type ErrorBoundaryProps, useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import * as Linking from 'expo-linking';
-import { Image, Platform, StatusBar, View } from 'react-native';
+import { Image, Platform, Pressable, StatusBar, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -25,9 +25,48 @@ import { applyLanguagePreference } from '../src/i18n';
 import { ApiClientError, authApi, reportUnexpectedClientError } from '../src/api/client';
 import { COOKIE_SESSION_ACCESS_TOKEN, useAuthStore } from '../src/store/auth';
 import { parseSharedAccountUrl, parseSharedPostUrl } from '../src/share/accountLinks';
+import { AccountDeletionToast } from '../src/components/AccountDeletionToast';
+import { NetworkStatusBanner } from '../src/components/NetworkStatusBanner';
+import { finishDeletedAccountSession } from '../src/session/accountDeletion';
+import { useSessionLifecycleStore } from '../src/store/sessionLifecycle';
 import { getPendingAccountLink, savePendingAccountLink } from '../src/share/pendingAccountLink';
 import { getPendingPostLink, savePendingPostLink } from '../src/share/pendingPostLink';
 import '../src/notifications/backgroundDeliveryTask';
+
+export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
+  const sessionEnded = useSessionLifecycleStore((state) => state.sessionEnded);
+
+  useEffect(() => {
+    if (!sessionEnded) reportUnexpectedClientError(error, 'root-error-boundary');
+  }, [error, sessionEnded]);
+
+  if (sessionEnded) return <Redirect href="/(auth)/login" />;
+  return (
+    <View style={{
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 16,
+      padding: 24,
+      backgroundColor: palette.forestDark,
+    }}>
+      <Text accessibilityRole="alert" style={{ color: '#FFFFFF', textAlign: 'center' }}>
+        Une erreur inattendue est survenue. Réessaie dans un instant.
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => {
+          void retry().catch((retryError: unknown) => {
+            reportUnexpectedClientError(retryError, 'root-error-boundary-retry');
+          });
+        }}
+        style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 20 }}
+      >
+        <Text style={{ color: '#FFFFFF' }}>Réessayer</Text>
+      </Pressable>
+    </View>
+  );
+}
 
 if (Platform.OS !== 'web') {
   void SplashScreen.preventAutoHideAsync().catch((error: unknown) => {
@@ -43,6 +82,8 @@ function AppNavigator() {
   const languagePreference = useAuthStore((state) => state.languagePreference);
   const accountLanguage = useAuthStore((state) => state.user?.language);
   const setSession = useAuthStore((state) => state.setSession);
+  const accountDeletedRemotely = useSessionLifecycleStore((state) => state.accountDeletedRemotely);
+  const remoteDeletionCleanupStarted = useRef(false);
   const [languageReady, setLanguageReady] = useState(false);
   const [webSessionReady, setWebSessionReady] = useState(Platform.OS !== 'web');
   const lastDeepLinkRef = useRef<{ username: string; receivedAt: number } | null>(null);
@@ -177,6 +218,21 @@ function AppNavigator() {
     };
   }, [accountLanguage, hydrated, languagePreference, webSessionReady]);
 
+  useEffect(() => {
+    if (!accountDeletedRemotely) {
+      remoteDeletionCleanupStarted.current = false;
+      return;
+    }
+    if (remoteDeletionCleanupStarted.current) return;
+    remoteDeletionCleanupStarted.current = true;
+    void finishDeletedAccountSession().catch((error: unknown) => {
+      console.warn('Le nettoyage local après suppression distante a échoué.', error);
+    }).finally(() => {
+      router.dismissAll();
+      router.replace('/(auth)/login');
+    });
+  }, [accountDeletedRemotely, router]);
+
   if (!languageReady || !webSessionReady) return null;
 
   return (
@@ -195,6 +251,8 @@ function AppNavigator() {
         <Stack.Screen name="(auth)" />
         <Stack.Screen name="(app)" />
       </Stack>
+      <NetworkStatusBanner />
+      <AccountDeletionToast />
     </SafeAreaView>
   );
 }

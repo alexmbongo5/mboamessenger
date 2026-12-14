@@ -1,6 +1,7 @@
 import { File as ExpoFile } from 'expo-file-system';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { Platform } from 'react-native';
+import { fetchSessionResource } from '../../store/sessionLifecycle';
 
 const imageThresholdBytes = 500 * 1024;
 const maximumImageDimension = 1600;
@@ -63,7 +64,7 @@ export function getResizeDimensions(
 
 async function readBlob(uri: string, providedBlob?: Blob): Promise<Blob> {
   if (providedBlob) return providedBlob;
-  const response = await fetch(uri);
+  const response = await fetchSessionResource(uri);
   if (!response.ok) throw new Error('Impossible de lire le média sélectionné.');
   return response.blob();
 }

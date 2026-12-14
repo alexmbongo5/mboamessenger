@@ -231,7 +231,7 @@ shareRoutes.get('/u/:username', async (context) => {
   const publicUrl = `https://mboamessenger.com/u/${encodeURIComponent(user.username)}`;
   const appUrl = `mboa://u/${encodeURIComponent(user.username)}`;
   const androidDownloadUrl = context.env.ANDROID_DOWNLOAD_URL
-    || 'https://mboamessenger.com/download/android';
+    || 'https://play.google.com/store/apps/details?id=com.mboa.messenger';
   const iosStoreUrl = context.env.IOS_APP_STORE_URL ?? '';
   const androidIntent = `intent://u/${encodeURIComponent(user.username)}#Intent;scheme=https;package=com.mboa.messenger;S.browser_fallback_url=${encodeURIComponent(`${publicUrl}?install=1`)};end`;
   const html = `<!doctype html>

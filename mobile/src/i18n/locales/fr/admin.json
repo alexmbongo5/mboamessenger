@@ -1,5 +1,49 @@
 {
   "title": "Administration",
+  "reports": {
+    "title": "Signalements",
+    "load": "Charger les signalements",
+    "loading": "Chargement…",
+    "empty": "Aucun signalement.",
+    "openDetails": "Ouvrir le signalement {{id}}",
+    "reporter": "Signalé par @{{username}}",
+    "target": "Compte : @{{username}} · {{name}}",
+    "type": {
+      "user": "Compte",
+      "post": "Publication",
+      "comment": "Commentaire",
+      "story": "Story",
+      "message": "Message"
+    },
+    "reason": "Motif",
+    "reasons": {
+      "spam": "Spam",
+      "harassment_threats": "Harcèlement ou menaces",
+      "inappropriate_sexual": "Contenu inapproprié ou sexuel",
+      "scam_fraud": "Arnaque ou fraude",
+      "impersonation": "Usurpation d’identité",
+      "illegal_content": "Contenu illégal",
+      "other": "Autre"
+    },
+    "comment": "Commentaire",
+    "noComment": "Aucun commentaire",
+    "date": "Date",
+    "platform": "Plateforme",
+    "version": "Version de l’app",
+    "conversation": "Discussion",
+    "blockAfter": "Signalement avec blocage demandé",
+    "duplicates": "Signalements fusionnés : {{count}}",
+    "evidence": "Messages joints ({{count}})",
+    "message": "Message",
+    "media": "Média référencé : {{id}}",
+    "status": "Statut",
+    "statusOptions": {
+      "new": "Nouveau",
+      "in_progress": "En cours",
+      "treated": "Traité"
+    },
+    "showAccount": "Rechercher le compte signalé"
+  },
   "badges": "Badges",
   "searchUsers": "Rechercher un utilisateur",
   "searchHint": "Nom d’utilisateur ou nom affiché",
@@ -27,6 +71,8 @@
   "errors": {
     "search": "Impossible de rechercher les utilisateurs.",
     "stories": "Impossible de charger toutes les stories.",
+    "reports": "Impossible de charger les signalements.",
+    "reportDetail": "Impossible de charger le détail du signalement.",
     "action": "L’action n’a pas pu être effectuée."
   },
   "success": {

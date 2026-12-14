@@ -718,7 +718,7 @@ storiesRoutes.post('/', async (context) => {
         `INSERT INTO stories (
            id, user_id, type, body, caption, shared_post_id, background_color, pattern, font,
            duration_seconds, created_at, published_at, expires_at, status
-         ) VALUES (?, ?, 'text', NULL, ?, ?, ?, 'none', 'sans', 5, ?, ?, ?, 'ready')`,
+         ) VALUES (?, ?, 'text', ' ', ?, ?, ?, 'none', 'sans', 5, ?, ?, ?, 'ready')`,
       ).bind(id, userId, input.caption || null, originalId, input.backgroundColor, createdAt, createdAt, expiresAt),
       context.env.DB.prepare(
         `INSERT OR IGNORE INTO post_story_shares
@@ -736,16 +736,28 @@ storiesRoutes.post('/', async (context) => {
       'SELECT author_id FROM posts WHERE id = ? LIMIT 1',
     ).bind(originalId).first<{ author_id: string }>();
     if (originalAuthor && originalAuthor.author_id !== userId && !await hasBlockRelation(context.env, originalAuthor.author_id, userId)) {
-      await context.env.DB.prepare(
-        `INSERT INTO post_notifications (id, recipient_id, actor_id, post_id, notification_type, created_at)
-         VALUES (?, ?, ?, ?, 'story_share', ?)`,
-      ).bind(crypto.randomUUID(), originalAuthor.author_id, userId, originalId, createdAt).run();
-      context.executionCtx.waitUntil(sendPostActivityPushNotification(context.env, {
-        recipientId: originalAuthor.author_id,
-        actorId: userId,
-        postId: originalId,
-        kind: 'story_share',
-      }).catch((error: unknown) => console.error('Post story share notification failed.', error)));
+      try {
+        const notification = await context.env.DB.prepare(
+          `INSERT OR IGNORE INTO post_notifications
+           (id, recipient_id, actor_id, post_id, notification_type, created_at)
+           VALUES (?, ?, ?, ?, 'story_share', ?)`,
+        ).bind(crypto.randomUUID(), originalAuthor.author_id, userId, originalId, createdAt).run();
+        if (!notification.success) {
+          throw new Error('D1 could not record the story-share notification.');
+        }
+        context.executionCtx.waitUntil(sendPostActivityPushNotification(context.env, {
+          recipientId: originalAuthor.author_id,
+          actorId: userId,
+          postId: originalId,
+          kind: 'story_share',
+        }).catch((error: unknown) => console.error('Post story share notification failed.', error)));
+      } catch (error) {
+        console.error('The post story was published but its activity notification failed.', {
+          storyId: id,
+          postId: originalId,
+          error,
+        });
+      }
     }
     const story = {
       id,

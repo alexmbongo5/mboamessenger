@@ -1,5 +1,49 @@
 {
   "title": "Administration",
+  "reports": {
+    "title": "Reports",
+    "load": "Load reports",
+    "loading": "Loading…",
+    "empty": "No reports.",
+    "openDetails": "Open report {{id}}",
+    "reporter": "Reported by @{{username}}",
+    "target": "Account: @{{username}} · {{name}}",
+    "type": {
+      "user": "Account",
+      "post": "Post",
+      "comment": "Comment",
+      "story": "Story",
+      "message": "Message"
+    },
+    "reason": "Reason",
+    "reasons": {
+      "spam": "Spam",
+      "harassment_threats": "Harassment or threats",
+      "inappropriate_sexual": "Inappropriate or sexual content",
+      "scam_fraud": "Scam or fraud",
+      "impersonation": "Impersonation",
+      "illegal_content": "Illegal content",
+      "other": "Other"
+    },
+    "comment": "Comment",
+    "noComment": "No comment",
+    "date": "Date",
+    "platform": "Platform",
+    "version": "App version",
+    "conversation": "Conversation",
+    "blockAfter": "Report with block requested",
+    "duplicates": "Merged reports: {{count}}",
+    "evidence": "Attached messages ({{count}})",
+    "message": "Message",
+    "media": "Referenced media: {{id}}",
+    "status": "Status",
+    "statusOptions": {
+      "new": "New",
+      "in_progress": "In progress",
+      "treated": "Treated"
+    },
+    "showAccount": "Search reported account"
+  },
   "badges": "Verification badges",
   "searchUsers": "Search for a user",
   "searchHint": "Username or display name",
@@ -27,6 +71,8 @@
   "errors": {
     "search": "Could not search users.",
     "stories": "Could not load all stories.",
+    "reports": "Could not load reports.",
+    "reportDetail": "Could not load report details.",
     "action": "The action could not be completed."
   },
   "success": {

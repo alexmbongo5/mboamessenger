@@ -1,9 +1,12 @@
 import Constants from 'expo-constants';
+import * as Clipboard from 'expo-clipboard';
+import * as Device from 'expo-device';
 import { useRouter, type Href } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
   Alert,
   Linking,
+  Platform,
   Pressable,
   ScrollView,
   Switch,
@@ -14,6 +17,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  ApiClientError,
   authApi,
   conversationApi,
   getApiErrorMessage,
@@ -42,6 +46,8 @@ import { AppIcon, type AppIconName } from './AppIcon';
 import { useTranslation } from 'react-i18next';
 import { requestPushPermission, syncPushRegistration, unregisterPushToken } from '../notifications/pushService';
 import { LanguageSettingsContent } from './LanguageSelector';
+import { SUPPORT_EMAIL } from '../config/support';
+import { finishDeletedAccountSession } from '../session/accountDeletion';
 
 const themeOptions: { value: ThemeMode; label: string; icon: AppIconName }[] = [
   { value: 'light', label: 'appearance.themes.light', icon: 'sun' },
@@ -162,8 +168,10 @@ export function SettingsScreen() {
   const lastSyncedAt = useSyncStore((state) => state.lastSyncedAt);
   const [passwordSheetVisible, setPasswordSheetVisible] = useState(false);
   const [deleteSheetVisible, setDeleteSheetVisible] = useState(false);
+  const [deleteCanRetry, setDeleteCanRetry] = useState(false);
   const [logoutSheetVisible, setLogoutSheetVisible] = useState(false);
   const [languageSheetVisible, setLanguageSheetVisible] = useState(false);
+  const [supportFallbackVisible, setSupportFallbackVisible] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -186,6 +194,30 @@ export function SettingsScreen() {
   const showSuccess = (message: string) => {
     setToast(message);
     setTimeout(() => setToast(''), 2400);
+  };
+
+  const contactSupport = async () => {
+    const username = authUser?.username ?? '';
+    const system = Platform.OS === 'web'
+      ? t('help.systemWeb')
+      : `${Device.osName ?? Platform.OS} ${Device.osVersion ?? Platform.Version}`;
+    const subject = `Assistance Mboa Messenger – @${username}`;
+    const body = [
+      t('help.emailBodyIntro'),
+      '',
+      t('help.diagnosticsTitle'),
+      `${t('help.diagnosticUsername')} : @${username}`,
+      `${t('help.diagnosticVersion')} : ${version}`,
+      `${t('help.diagnosticSystem')} : ${system}`,
+      `${t('help.diagnosticModel')} : ${Device.modelName ?? t('help.notAvailable')}`,
+      `${t('help.diagnosticLanguage')} : ${i18n.resolvedLanguage ?? i18n.language}`,
+    ].join('\n');
+    const mailto = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    try {
+      await Linking.openURL(mailto);
+    } catch {
+      setSupportFallbackVisible(true);
+    }
   };
 
   useEffect(() => {
@@ -267,13 +299,11 @@ export function SettingsScreen() {
   };
   const updateKeepArchived = async (value: boolean) => {
     const previous = keepArchived;
+    if (!accessToken || isOnline === false) return;
     setKeepArchived(value);
     setErrorMessage('');
     try {
       await setLocalPreference('keepArchived', value);
-      if (!accessToken || isOnline === false) {
-        throw new Error(t('chats.archivedNeedsInternet'));
-      }
       await conversationApi.updateArchivedPreference(value, accessToken);
       showSuccess(t('feedback.preferenceSaved'));
     } catch (error) {
@@ -351,6 +381,7 @@ export function SettingsScreen() {
 
   const submitDelete = async () => {
     if (!accessToken) return;
+    setDeleteCanRetry(false);
     if (deleteConfirmation !== t('delete.confirmWord')) {
       setErrorMessage(t('delete.errors.confirmWord'));
       return;
@@ -359,18 +390,40 @@ export function SettingsScreen() {
     setErrorMessage('');
     try {
       await profileApi.deleteAccount(deletePassword, accessToken);
-      setDeleteSheetVisible(false);
-      try {
-        await stopOfflineSync();
-        await clearLocalData();
-      } catch (error) {
-        console.error('Le compte a été supprimé, mais les données locales n’ont pas pu être effacées.', error);
-        setErrorMessage(t('delete.errors.localDataClear'));
-      }
-      clearSession();
     } catch (error) {
-      setErrorMessage(getApiErrorMessage(error, t('errors.accountDelete')));
+      const alreadyDeleted = error instanceof ApiClientError
+        && (error.status === 401 || error.status === 404)
+        && error.code !== 'INVALID_CREDENTIALS';
+      if (alreadyDeleted) {
+        setDeleteSheetVisible(false);
+        try {
+          await finishDeletedAccountSession(true);
+        } finally {
+          router.dismissAll();
+          router.replace('/(auth)/login');
+          setIsSubmitting(false);
+        }
+        return;
+      }
+      if (
+        error instanceof ApiClientError
+        && ((error.status ?? 0) >= 500
+          || ['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'REQUEST_ABORTED'].includes(error.code))
+      ) {
+        setErrorMessage(t('delete.errors.retry'));
+        setDeleteCanRetry(true);
+      } else {
+        setErrorMessage(getApiErrorMessage(error, t('errors.accountDelete')));
+      }
+      setIsSubmitting(false);
+      return;
+    }
+    setDeleteSheetVisible(false);
+    try {
+      await finishDeletedAccountSession(true);
     } finally {
+      router.dismissAll();
+      router.replace('/(auth)/login');
       setIsSubmitting(false);
     }
   };
@@ -462,9 +515,7 @@ export function SettingsScreen() {
             title={t('chats.archived.title')}
             subtitle={isLoadingArchivedPreference
               ? t('chats.archived.loading')
-              : isOnline === false
-                ? t('chats.archived.needsInternet')
-                : t('chats.archived.description')}
+              : t('chats.archived.description')}
             trailing={<SwitchControl
               value={keepArchived}
               label={t('chats.archived.title')}
@@ -628,11 +679,7 @@ export function SettingsScreen() {
             icon="mail"
             title={t('help.contact')}
             subtitle={t('help.contactDescription')}
-            onPress={() => {
-              void Linking.openURL('mailto:support@mboa.app').catch((error: unknown) => {
-                setErrorMessage(getApiErrorMessage(error, t('errors.openMail')));
-              });
-            }}
+            onPress={() => void contactSupport()}
             colors={colors}
           />
 
@@ -643,8 +690,8 @@ export function SettingsScreen() {
           <SettingRow icon="clock" title={lastSyncLabel} subtitle={t('sync.description')} colors={colors} />
           <SettingRow
             icon="sync"
-            title={isSyncing ? t('sync.inProgress') : t('sync.now')}
-            subtitle={isOnline === false ? t('sync.onlineRequired') : t('sync.getLatest')}
+            title={t('sync.now')}
+            subtitle={t('sync.getLatest')}
             disabled={isOnline === false || isSyncing}
             onPress={() => void syncNow()}
             colors={colors}
@@ -744,6 +791,27 @@ export function SettingsScreen() {
         />
       </BottomSheet>
       <BottomSheet
+        visible={supportFallbackVisible}
+        title={t('help.mailFallbackTitle')}
+        onClose={() => setSupportFallbackVisible(false)}
+      >
+        <Text style={{ color: colors.text, fontSize: typography.secondary }}>
+          {t('help.mailFallback', { email: SUPPORT_EMAIL })}
+        </Text>
+        <Button
+          label={t('help.copyEmail')}
+          onPress={() => {
+            void Clipboard.setStringAsync(SUPPORT_EMAIL).then(() => {
+              setSupportFallbackVisible(false);
+              showSuccess(t('help.emailCopied'));
+            }).catch((error: unknown) => {
+              setErrorMessage(getApiErrorMessage(error, t('errors.copyEmail')));
+            });
+          }}
+        />
+        <Button label={t('actions.cancel')} variant="outline" onPress={() => setSupportFallbackVisible(false)} />
+      </BottomSheet>
+      <BottomSheet
         visible={passwordSheetVisible}
         title={t('account.changePassword')}
         onClose={() => { setPasswordSheetVisible(false); setErrorMessage(''); }}
@@ -777,7 +845,15 @@ export function SettingsScreen() {
         <Input label={t('password.current')} value={deletePassword} onChangeText={setDeletePassword} secureTextEntry autoComplete="current-password" />
         <Input label={t('delete.confirmLabel')} value={deleteConfirmation} onChangeText={setDeleteConfirmation} autoCapitalize="characters" />
         {errorMessage ? <Text accessibilityRole="alert" style={{ color: colors.danger, fontSize: typography.secondary }}>{errorMessage}</Text> : null}
-        <Button label={t('delete.confirmAction')} variant="danger" onPress={submitDelete} loading={isSubmitting} />
+        {deleteCanRetry ? (
+          <Button
+            label={t('delete.retry')}
+            onPress={() => void submitDelete()}
+            loading={isSubmitting}
+          />
+        ) : (
+          <Button label={t('delete.confirmAction')} variant="danger" onPress={submitDelete} loading={isSubmitting} />
+        )}
       </BottomSheet>
       <Toast message={toast} visible={Boolean(toast)} tone="success" />
     </View>

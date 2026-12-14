@@ -1,6 +1,5 @@
 import { Link, Redirect, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
-import * as Network from 'expo-network';
 import { useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
@@ -18,7 +17,7 @@ import Animated, {
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
-import { authApi, ApiClientError, getApiErrorMessage, profileApi } from '../../src/api/client';
+import { authApi, getApiErrorMessage, profileApi } from '../../src/api/client';
 import { AdinkraPattern } from '../../src/components/AdinkraPattern';
 import { Button } from '../../src/components/Button';
 import { Input } from '../../src/components/Input';
@@ -81,10 +80,6 @@ export default function LoginScreen() {
 
     setSubmitting(true);
     try {
-      const networkState = await Network.getNetworkStateAsync();
-      if (networkState.isConnected === false || networkState.isInternetReachable === false) {
-        throw new ApiClientError('OFFLINE', t('login.offline'));
-      }
       const session = await authApi.login({ username: normalizedUsername, password });
       let user = session.user;
       if (languagePreference === 'fr' || languagePreference === 'en') {

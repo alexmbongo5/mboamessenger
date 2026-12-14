@@ -15,10 +15,9 @@ import { createEmailVerification, verifyEmailCode } from '../lib/email-verificat
 import { queueEmail } from '../lib/email';
 import { consumeRateLimit } from '../lib/rate-limit';
 import { isReservedOfficialName } from '../lib/official-account';
-import {
-  invalidateConversationRecipientCache,
-  invalidateUserContactCache,
-} from '../lib/realtime-cache';
+import { revokeUserWebSockets } from '../lib/session';
+import { clearedSessionCookies, isFirstPartyWebSessionRequest } from '../lib/web-session';
+import { purgeAccountPushDeliveryState } from '../lib/account-deletion';
 
 const profileInputSchema = z.object({
   displayName: z.string().trim().min(1).max(60).optional(),
@@ -544,8 +543,8 @@ profileRoutes.delete('/', async (context) => {
   const { password } = await readJson(context.req, passwordInputSchema, 'Saisis ton mot de passe pour supprimer le compte.');
   const userId = context.get('authUserId');
   const user = await context.env.DB.prepare(
-    'SELECT password_hash, avatar_url, username FROM users WHERE id = ? LIMIT 1',
-  ).bind(userId).first<{ password_hash: string; avatar_url: string | null; username: string }>();
+    'SELECT password_hash, username, avatar_url FROM users WHERE id = ? LIMIT 1',
+  ).bind(userId).first<{ password_hash: string; username: string; avatar_url: string | null }>();
   if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'Ce compte est introuvable.');
   if (user.username === 'mboa.messenger') {
     throw new ApiError(403, 'OFFICIAL_ACCOUNT_PROTECTED', 'Le compte officiel ne peut pas être supprimé.');
@@ -554,83 +553,52 @@ profileRoutes.delete('/', async (context) => {
     throw new ApiError(401, 'INVALID_CREDENTIALS', 'Le mot de passe est incorrect.');
   }
 
-  const statusKeys = await context.env.DB.prepare(
-    'SELECT media_key FROM status_updates WHERE user_id = ? AND media_key IS NOT NULL',
-  ).bind(userId).all<{ media_key: string }>();
-  if (!statusKeys.success) throw new ApiError(500, 'DATABASE_ERROR', 'Impossible de préparer la suppression du compte.');
-  const keys = statusKeys.results.map((row) => row.media_key);
+  const now = new Date().toISOString();
+  const tombstoneUsername = `deleted.${userId.replace(/-/g, '')}`;
   const avatarId = user.avatar_url?.match(/\/api\/profile-avatars\/[^/]+\/([0-9a-f-]{36})$/)?.[1];
-  if (avatarId) keys.push(`profile-avatars/${userId}/${avatarId}`);
-
-  const memberships = await context.env.DB.prepare(
-    'SELECT conversation_id FROM participants WHERE user_id = ?',
-  ).bind(userId).all<{ conversation_id: string }>();
-  const directContacts = await context.env.DB.prepare(
-    `SELECT DISTINCT peer.user_id
-     FROM participants AS mine
-     JOIN conversations AS conversation
-       ON conversation.id = mine.conversation_id AND conversation.type = 'direct'
-     JOIN participants AS peer
-       ON peer.conversation_id = conversation.id AND peer.user_id != mine.user_id
-     WHERE mine.user_id = ?`,
-  ).bind(userId).all<{ user_id: string }>();
-  if (!memberships.success || !directContacts.success) {
-    throw new ApiError(500, 'DATABASE_ERROR', 'Impossible de préparer la suppression du compte.');
-  }
-
+  const avatarKey = avatarId ? `profile-avatars/${userId}/${avatarId}` : null;
   const results = await context.env.DB.batch([
     context.env.DB.prepare(
-      `DELETE FROM conversations
-       WHERE created_by = ?
-         AND NOT EXISTS (
-           SELECT 1 FROM participants AS peer
-           WHERE peer.conversation_id = conversations.id AND peer.user_id != ?
-         )`,
-    ).bind(userId, userId),
+      `INSERT OR IGNORE INTO account_deletion_jobs
+         (user_id, avatar_key, created_at, attempts, next_attempt_at, last_error, completed_at)
+       VALUES (?, ?, ?, 0, 0, NULL, NULL)`,
+    ).bind(userId, avatarKey, now),
     context.env.DB.prepare(
-      `UPDATE conversations
-       SET created_by = (
-         SELECT peer.user_id FROM participants AS peer
-         WHERE peer.conversation_id = conversations.id AND peer.user_id != ?
-         ORDER BY CASE peer.role WHEN 'admin' THEN 0 ELSE 1 END, peer.joined_at
-         LIMIT 1
-       )
-       WHERE created_by = ?
-         AND EXISTS (
-           SELECT 1 FROM participants AS peer
-           WHERE peer.conversation_id = conversations.id AND peer.user_id != ?
-         )`,
-    ).bind(userId, userId, userId),
-    context.env.DB.prepare('DELETE FROM messages WHERE sender_id = ?').bind(userId),
-    context.env.DB.prepare('DELETE FROM participants WHERE user_id = ?').bind(userId),
-    context.env.DB.prepare('DELETE FROM users WHERE id = ?').bind(userId),
+      `UPDATE users
+       SET deleted_at = COALESCE(deleted_at, ?),
+           token_version = token_version + 1,
+           username = ?,
+           phone_number = ?,
+           display_name = 'Compte supprimé',
+           avatar_url = NULL,
+           about = NULL,
+           email = NULL,
+           email_verifie = 0,
+           is_verified = 0,
+           role = 'user'
+       WHERE id = ? AND deleted_at IS NULL`,
+    ).bind(now, tombstoneUsername, `internal:deleted:${userId}`, userId),
+    context.env.DB.prepare('DELETE FROM push_tokens WHERE user_id = ?').bind(userId),
   ]);
-  if (results.some((result) => !result.success) || results[4].meta.changes !== 1) {
+  if (results.some((result) => !result.success) || results[1].meta.changes !== 1) {
     throw new ApiError(500, 'DATABASE_ERROR', 'La suppression du compte a échoué.');
   }
-  try {
-    const invalidations: Array<() => Promise<void>> = [
-      ...memberships.results.map(({ conversation_id }) =>
-        () => invalidateConversationRecipientCache(context.env, conversation_id)),
-      ...directContacts.results.map(({ user_id }) =>
-        () => invalidateUserContactCache(context.env, user_id)),
-    ];
-    for (let index = 0; index < invalidations.length; index += 25) {
-      await Promise.all(invalidations.slice(index, index + 25).map((invalidate) => invalidate()));
-    }
-  } catch (error) {
-    console.error('The account was deleted but realtime membership caches could not be invalidated.', error);
-    throw new ApiError(
-      500,
-      'REALTIME_CACHE_INVALIDATION_FAILED',
-      'Le compte est supprimé, mais la synchronisation des discussions est en attente.',
-    );
-  }
-  for (const key of keys) {
-    try {
-      await context.env.STATUS_MEDIA.delete(key);
-    } catch (error) {
-      console.error('Impossible de nettoyer un média du compte supprimé.', error);
+
+  context.executionCtx.waitUntil(Promise.all([
+    revokeUserWebSockets(context.env, userId, {
+      code: 4004,
+      reason: 'Account deleted',
+    }),
+    purgeAccountPushDeliveryState(context.env, userId),
+  ]).catch((error: unknown) => {
+    console.error('Realtime account state revocation will be retried by account cleanup.', {
+      userId,
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+    });
+  }));
+  if (isFirstPartyWebSessionRequest(context.req.raw, context.env)) {
+    for (const cookie of clearedSessionCookies()) {
+      context.header('Set-Cookie', cookie, { append: true });
     }
   }
   return context.json({ data: { deleted: true } });

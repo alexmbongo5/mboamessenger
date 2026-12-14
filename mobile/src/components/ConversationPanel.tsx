@@ -1,5 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
 import * as Crypto from 'expo-crypto';
+import Constants from 'expo-constants';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
@@ -45,6 +46,7 @@ import {
   type ViewToken,
 } from 'react-native';
 import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
+import { fetchSessionResource } from '../store/sessionLifecycle';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { KeyboardChatScrollView } from 'react-native-keyboard-controller';
 import Animated, {
@@ -65,10 +67,12 @@ import {
   conversationApi,
   getApiErrorMessage,
   postsApi,
+  reportsApi,
   type Conversation,
   type ConversationMessage,
   type ConversationSocketEvent,
   type Post,
+  type ReportSubmission,
 } from '../api/client';
 import { AdinkraPattern } from './AdinkraPattern';
 import { Avatar } from './Avatar';
@@ -78,7 +82,6 @@ import { EmptyState } from './EmptyState';
 import { GroupManagementSheet } from './GroupManagementSheet';
 import { Skeleton } from './Skeleton';
 import { Toast } from './Toast';
-import { SyncBanner } from './SyncBanner';
 import { EmojiPanel } from './EmojiPanel';
 import { ChatInputBar } from './ChatInputBar';
 import { AppIcon, type AppIconName } from './AppIcon';
@@ -119,6 +122,7 @@ import {
   releaseCachedMediaUri,
   getPendingAudioSource,
   getLocalPreference,
+  enqueueReport,
   setLocalPreference,
   removeLocalMessage,
   markMessagesDeletedForAll,
@@ -133,6 +137,7 @@ import {
   persistPendingAudio,
   removePendingAudio,
 } from '../data/localDatabase';
+import { getInitialOutgoingStatus } from '../data/messageDelivery';
 import { GalleryPermissionError, saveConversationMedia } from '../data/gallerySaver';
 import type { GallerySaveProgress } from '../data/gallerySaver.types';
 import { replaceBlockedContactsCache, updateBlockedContactCache } from '../data/blockedContacts';
@@ -150,6 +155,15 @@ type ConversationPanelProps = {
 
 type InputMode = 'none' | 'keyboard' | 'emojis' | 'attachments';
 type ConversationOptionsStep = 'closed' | 'menu' | 'clear' | 'block' | 'delete' | 'contact';
+const reportReasons = [
+  'spam',
+  'harassment_threats',
+  'inappropriate_sexual',
+  'scam_fraud',
+  'impersonation',
+  'illegal_content',
+  'other',
+] as const satisfies readonly ReportSubmission['reason'][];
 
 type TimelineRow =
   | { kind: 'message'; message: ConversationMessage; groupedWithNewer: boolean; groupedWithOlder: boolean }
@@ -1491,7 +1505,7 @@ function MessageBubble({
                       accessibilityRole="button"
                       accessibilityLabel={sourceUri
                         ? `Ouvrir la photo ${index + 1} sur ${photoEntries.length}`
-                        : online ? 'Télécharger la photo' : 'Photo non téléchargée, hors connexion'}
+                        : online ? 'Télécharger la photo' : 'Photo non téléchargée'}
                       onPress={() => {
                         if (sourceUri) onOpenMedia(message.id, photo.id);
                         else if (online) setPhotoReloadKey((value) => value + 1);
@@ -1519,7 +1533,7 @@ function MessageBubble({
                         <View style={{ alignItems: 'center', gap: spacing.xs }}>
                           <AppIcon name="photo" size={24} color={colors.mutedText} />
                           <Text style={{ color: colors.mutedText, fontSize: typography.caption }}>
-                            {photoLoadFailed && online ? 'Réessayer' : online ? 'Télécharger' : 'Hors connexion'}
+                            {photoLoadFailed ? 'Réessayer' : 'Télécharger'}
                           </Text>
                           <Text style={{ color: colors.mutedText, fontSize: typography.caption }}>
                             {photo.size < 1024 * 1024
@@ -1735,7 +1749,6 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
   const [replyingTo, setReplyingTo] = useState<ConversationMessage>();
   const [isLoading, setIsLoading] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
-  const [connectionState, setConnectionState] = useState<'connecting' | 'connected' | 'offline'>('connecting');
   const [errorMessage, setErrorMessage] = useState('');
   const [gallerySaveState, setGallerySaveState] = useState<GallerySaveState>();
   const [isTyping, setIsTyping] = useState(false);
@@ -1743,6 +1756,15 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
   const [peerLastSeenAt, setPeerLastSeenAt] = useState<string | null>(null);
   const [manageGroupVisible, setManageGroupVisible] = useState(false);
   const [contactVisible, setContactVisible] = useState(false);
+  const [reportVisible, setReportVisible] = useState(false);
+  const [reportBlockAfter, setReportBlockAfter] = useState(false);
+  const [reportReason, setReportReason] = useState<ReportSubmission['reason'] | ''>('');
+  const [reportComment, setReportComment] = useState('');
+  const [reportAttachMessages, setReportAttachMessages] = useState(false);
+  const [reportSubmitting, setReportSubmitting] = useState(false);
+  const [reportSuccess, setReportSuccess] = useState<'sent' | 'queued' | 'block_error' | null>(null);
+  const [reportError, setReportError] = useState('');
+  const [reportPendingSubmission, setReportPendingSubmission] = useState<ReportSubmission | null>(null);
   const [conversationOptionsStep, setConversationOptionsStep] = useState<ConversationOptionsStep>('closed');
   const conversationOptionsStepRef = useRef<ConversationOptionsStep>('closed');
   const resolvingPendingConversation = useRef(false);
@@ -1805,7 +1827,6 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
   const typingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const wasAtBottom = useRef(true);
   const messagesRef = useRef(messages);
-  const connectionStateRef = useRef(connectionState);
   const readReceiptsEnabledRef = useRef(readReceiptsEnabled);
   const recordingVoiceRef = useRef(false);
   const recordingLockedRef = useRef(false);
@@ -1878,7 +1899,6 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
       return next.size === current.size ? current : next;
     });
   }, [messages]);
-  useEffect(() => { connectionStateRef.current = connectionState; }, [connectionState]);
   useEffect(() => { readReceiptsEnabledRef.current = readReceiptsEnabled; }, [readReceiptsEnabled]);
   useEffect(() => () => {
     if (toastTimer.current) clearTimeout(toastTimer.current);
@@ -2207,15 +2227,16 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
     const realtimeEligible = !retryMessage && !replyingTo?.id && Boolean(user?.id);
     if (realtimeEligible) outgoingMessageStartedAt.current.set(clientMessageId, sendPressedAt);
     let activeConversationId = conversationId;
+    const initialStatus = getInitialOutgoingStatus(realtimeEligible, Boolean(retryMessage));
     let optimistic: ConversationMessage = retryMessage
-      ? { ...retryMessage, status: 'sending' }
+      ? { ...retryMessage, status: initialStatus }
       : {
           id: clientMessageId,
           conversationId: activeConversationId,
           senderId: user?.id ?? '',
           text,
           createdAt: new Date().toISOString(),
-          status: 'sending',
+          status: initialStatus,
           reactions: [],
           replyTo: replyingTo
             ? { id: replyingTo.id, text: replyingTo.text, senderId: replyingTo.senderId }
@@ -2230,7 +2251,7 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
       setInputMode('none');
     } else {
       setMessages((current) => current.map((message) =>
-        message.id === retryMessage.id ? { ...message, status: 'sending' } : message,
+        message.id === retryMessage.id ? { ...message, status: initialStatus } : message,
       ));
     }
     scrollToLatest();
@@ -2245,7 +2266,6 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
           setDraft(text);
           setReplyingTo(replyingTo);
         }
-        setErrorMessage(i18n.t('profile:share.connectionRequired'));
         return;
       }
       resolvingPendingConversation.current = true;
@@ -2262,7 +2282,6 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
         setMessages((current) => current.map((message) =>
           message.id === clientMessageId ? optimistic : message,
         ));
-        setConnectionState('connecting');
       } catch (error) {
         if (!retryMessage) {
           outgoingMessageStartedAt.current.delete(clientMessageId);
@@ -2598,7 +2617,6 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
       setGroupSystemEvents([]);
       setSelectedMessageIds(new Set());
       setIsLoading(false);
-      setConnectionState('offline');
       return;
     }
     let active = true;
@@ -2610,7 +2628,6 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
     setDeletionUndoId(undefined);
     setToastMessage('');
     setErrorMessage('');
-    setConnectionState('connecting');
     setManageGroupVisible(false);
     setContactVisible(false);
 
@@ -2635,7 +2652,6 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
       if (cachedMessages.length) setMessages(cachedMessages);
       setGroupSystemEvents(parseCachedGroupSystemEvents(cachedAvatarEvents, conversationId));
       if (cachedConversation?.id.startsWith('client:')) {
-        setConnectionState('connected');
         setIsLoading(false);
         return;
       }
@@ -2917,7 +2933,6 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
           },
           (status) => {
             if (!active) return;
-            setConnectionState(status);
             if (status !== 'connected') return;
             setErrorMessage('');
             const latestIncoming = [...messagesRef.current].reverse().find((message) => message.senderId !== currentUserId);
@@ -3314,40 +3329,40 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
     );
   };
 
-  const commitPeerBlockChange = (
+  const commitPeerBlockChange = async (
     blocked: boolean,
     currentConversation: Conversation,
     peerUserId: string,
     peerName: string,
     token: string,
-  ) => {
-    void (async () => {
-      try {
-        if (blocked) await blocksApi.block(peerUserId, token);
-        else await blocksApi.unblock(peerUserId, token);
-        setPeerBlocked(blocked);
-        setErrorMessage('');
-        if (user?.id) {
-          await updateBlockedContactCache(
-            user.id,
-            peerUserId,
-            blocked,
-            blocked
-              ? {
-                  userId: peerUserId,
-                  displayName: peerName,
-                  avatarUrl: currentConversation.avatarUrl,
-                }
-              : undefined,
-          );
-        }
-        setToastMessage(blocked ? `${peerName} bloqué` : `${peerName} débloqué`);
-      } catch (error) {
-        setErrorMessage(getApiErrorMessage(error, blocked
-          ? 'Impossible de bloquer ce contact.'
-          : 'Impossible de débloquer ce contact.'));
+  ): Promise<boolean> => {
+    try {
+      if (blocked) await blocksApi.block(peerUserId, token);
+      else await blocksApi.unblock(peerUserId, token);
+      setPeerBlocked(blocked);
+      setErrorMessage('');
+      if (user?.id) {
+        await updateBlockedContactCache(
+          user.id,
+          peerUserId,
+          blocked,
+          blocked
+            ? {
+                userId: peerUserId,
+                displayName: peerName,
+                avatarUrl: currentConversation.avatarUrl,
+              }
+            : undefined,
+        );
       }
-    })();
+      setToastMessage(blocked ? `${peerName} bloqué` : `${peerName} débloqué`);
+      return true;
+    } catch (error) {
+      setErrorMessage(getApiErrorMessage(error, blocked
+        ? 'Impossible de bloquer ce contact.'
+        : 'Impossible de débloquer ce contact.'));
+      return false;
+    }
   };
 
   const requestPeerBlockChange = (blocked: boolean) => {
@@ -3636,7 +3651,7 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
       let size = asset.fileSize;
       if (size == null) {
         if (Platform.OS === 'web') {
-          const response = await fetch(asset.uri);
+          const response = await fetchSessionResource(asset.uri);
           if (!response.ok) throw new Error('Impossible de lire la vidéo sélectionnée.');
           size = (await response.blob()).size;
         } else {
@@ -3778,7 +3793,7 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
       let size = asset.size ?? asset.file?.size;
       if (size == null) {
         if (Platform.OS === 'web') {
-          const response = await fetch(asset.uri);
+          const response = await fetchSessionResource(asset.uri);
           if (!response.ok) throw new Error('Impossible de lire le document sélectionné.');
           size = (await response.blob()).size;
         } else {
@@ -3997,10 +4012,10 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
         uri = pending.blob ? URL.createObjectURL(pending.blob) : pending.uri;
         if (uri.startsWith('blob:')) temporaryUri = uri;
       } else {
-        if (!accessToken || !document.mediaId) throw new Error('Connecte-toi pour ouvrir ce document.');
+        if (!accessToken || !document.mediaId) throw new Error('Document indisponible.');
         let cached = await getCachedMedia(`document:${document.mediaId}`);
         if (!cached) {
-          if (!isOnline) throw new Error('Ce document n’est pas téléchargé. Reconnecte-toi pour l’ouvrir.');
+          if (!isOnline) throw new Error('Document non téléchargé sur cet appareil.');
           const signed = await conversationApi.getMediaUrl(document.mediaId, accessToken);
           cached = await cacheMedia(`document:${document.mediaId}`, signed.mediaUrl, document.fileName);
         }
@@ -4246,15 +4261,127 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
     : '';
   const statusText = isTyping
     ? i18n.t('chats:presence.typing')
-    : connectionState === 'offline'
-      ? i18n.t('chats:presence.offline')
-      : isPeerOnline
+    : isPeerOnline
         ? i18n.t('chats:conversationOptions.online')
-        : connectionState === 'connecting'
-          ? i18n.t('chats:presence.connecting')
-          : formattedLastSeen || i18n.t('chats:presence.activeRecently');
+        : formattedLastSeen || i18n.t('chats:presence.activeRecently');
 
-  const renderContactCard = (onBlockChange: () => void, onClose: () => void) => (
+  const openReportSheet = (blockAfter: boolean) => {
+    if (!conversation?.peerUserId || conversation.peerUserId === user?.id) return;
+    setContactVisible(false);
+    closeConversationOptions();
+    setReportBlockAfter(blockAfter);
+    setReportReason('');
+    setReportComment('');
+    setReportAttachMessages(false);
+    setReportSuccess(null);
+    setReportError('');
+    setReportPendingSubmission(null);
+    setReportVisible(true);
+  };
+
+  const submitReport = async () => {
+    const currentConversation = conversation;
+    const token = accessToken;
+    const reporterId = user?.id;
+    const targetUserId = currentConversation?.peerUserId;
+    if (!token || !reporterId || !targetUserId || !reportReason || reportSubmitting) return;
+
+    const submission = reportPendingSubmission ?? {
+      idempotencyKey: Crypto.randomUUID(),
+      targetType: 'user' as const,
+      targetId: targetUserId,
+      reason: reportReason,
+      comment: reportComment.trim() || null,
+      conversationId: currentConversation.id,
+      blockAfter: reportBlockAfter,
+      attachMessages: reportAttachMessages,
+      ...(reportAttachMessages ? {
+        evidenceMessages: messages
+          .filter((message) => !message.deletedForAll && message.status !== 'sending' && message.status !== 'failed')
+          .slice(-10)
+          .map((message) => ({
+            id: message.id,
+            senderId: message.senderId,
+            text: message.text,
+            createdAt: message.createdAt,
+            media: (message.media ?? []).map((media) => ({
+              id: media.id,
+              type: media.type,
+              mimeType: media.mimeType,
+              fileName: media.fileName,
+              caption: media.caption,
+            })),
+          })),
+      } : {}),
+      appVersion: Constants.expoConfig?.version ?? '',
+      platform: Platform.OS === 'android' || Platform.OS === 'ios' ? Platform.OS : 'web',
+    } satisfies ReportSubmission;
+    setReportPendingSubmission(submission);
+    setReportSubmitting(true);
+    setReportError('');
+
+    const queueForRetry = async () => {
+      await enqueueReport({
+        id: submission.idempotencyKey,
+        userId: reporterId,
+        submission,
+        createdAt: new Date().toISOString(),
+        attempts: 0,
+        nextAttemptAt: 0,
+      });
+      wakeSync();
+      setReportSuccess('queued');
+    };
+
+    try {
+      if (isOnline === false) {
+        await queueForRetry();
+        return;
+      }
+      await reportsApi.create(submission, token);
+      if (reportBlockAfter) {
+        const blocked = await commitPeerBlockChange(
+          true,
+          currentConversation,
+          targetUserId,
+          currentConversation.title,
+          token,
+        );
+        if (!blocked) {
+          setReportSuccess('block_error');
+          return;
+        }
+        setReportVisible(false);
+        setReportSuccess('sent');
+        setToastMessage(i18n.t('chats:conversationOptions.reportBlockConfirmation'));
+        return;
+      }
+      setReportSuccess('sent');
+    } catch (error) {
+      const retryable = isOnline === false
+        || (error instanceof ApiClientError
+          && (['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'REQUEST_ABORTED'].includes(error.code)
+            || (error.status !== undefined && error.status >= 500)));
+      if (retryable) {
+        try {
+          await queueForRetry();
+        } catch (queueError) {
+          setReportError(getApiErrorMessage(queueError, i18n.t('chats:conversationOptions.reportError')));
+        }
+      } else {
+        setReportError(getApiErrorMessage(error, i18n.t('chats:conversationOptions.reportError')));
+      }
+    } finally {
+      setReportSubmitting(false);
+    }
+  };
+
+  const renderContactCard = (
+    onBlockChange: () => void,
+    onClose: () => void,
+    onReport: () => void,
+    onReportAndBlock: () => void,
+  ) => (
     <>
         <Avatar
           name={conversation?.title ?? i18n.t('chats:conversationOptions.contactFallback')}
@@ -4272,12 +4399,38 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
             : formattedLastSeen || i18n.t('chats:conversationOptions.onMboa')}
         </Text>
         {conversation?.type === 'direct' ? (
-          <Button
-            label={i18n.t(peerBlocked ? 'chats:conversationOptions.unblock' : 'chats:conversationOptions.block')}
-            variant={peerBlocked ? 'primary' : 'danger'}
-            disabled={isOnline === false}
-            onPress={onBlockChange}
-          />
+          <>
+            <Button
+              label={i18n.t(peerBlocked ? 'chats:conversationOptions.unblock' : 'chats:conversationOptions.block')}
+              variant={peerBlocked ? 'primary' : 'danger'}
+              disabled={isOnline === false}
+              onPress={onBlockChange}
+            />
+            {conversation.peerUserId && conversation.peerUserId !== user?.id ? (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={i18n.t('chats:conversationOptions.report')}
+                  onPress={onReport}
+                  style={{ minHeight: 48, justifyContent: 'center', alignItems: 'center', borderRadius: radii.md, borderWidth: 1, borderColor: colors.danger }}
+                >
+                  <Text style={{ color: colors.danger, fontFamily: 'Inter_600SemiBold', fontSize: typography.body }}>
+                    {i18n.t('chats:conversationOptions.report')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={i18n.t('chats:conversationOptions.reportAndBlock')}
+                  onPress={onReportAndBlock}
+                  style={{ minHeight: 48, justifyContent: 'center', alignItems: 'center', borderRadius: radii.md, borderWidth: 1, borderColor: colors.danger, backgroundColor: colors.danger + '12' }}
+                >
+                  <Text style={{ color: colors.danger, fontFamily: 'Inter_600SemiBold', fontSize: typography.body }}>
+                    {i18n.t('chats:conversationOptions.reportAndBlock')}
+                  </Text>
+                </Pressable>
+              </>
+            ) : null}
+          </>
         ) : null}
         <Button
           label={i18n.t('chats:conversationOptions.close')}
@@ -4364,7 +4517,6 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
         minHeight: 0,
         backgroundColor: colors.background,
       }}>
-        <SyncBanner />
         <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.background }}>
           <AdinkraPattern opacity={0.035} />
           {isLoading ? (
@@ -5332,6 +5484,8 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
           renderContactCard(
             () => beginOptionsBlockChange('contact'),
             closeConversationOptions,
+            () => openReportSheet(false),
+            () => openReportSheet(true),
           )
         ) : null}
       </BottomSheet>
@@ -5343,6 +5497,127 @@ export function ConversationPanel({ conversationId, split = false, focusComposer
         {renderContactCard(
           () => requestPeerBlockChange(!peerBlocked),
           () => setContactVisible(false),
+          () => openReportSheet(false),
+          () => openReportSheet(true),
+        )}
+      </BottomSheet>
+      <BottomSheet
+        visible={reportVisible}
+        title={i18n.t('chats:conversationOptions.reportTitle')}
+        onClose={() => setReportVisible(false)}
+        scrollable
+      >
+        {reportSuccess ? (
+          <>
+            <Text accessibilityRole="alert" style={{ color: reportSuccess === 'block_error' ? colors.danger : colors.text, fontSize: typography.body }}>
+              {i18n.t(reportSuccess === 'queued'
+                ? 'chats:conversationOptions.reportQueued'
+                : reportSuccess === 'block_error'
+                  ? 'chats:conversationOptions.reportBlockError'
+                  : 'chats:conversationOptions.reportSent')}
+            </Text>
+            {reportSuccess === 'block_error' ? (
+              <Button
+                label={i18n.t('chats:conversationOptions.reportRetry')}
+                loading={reportSubmitting}
+                onPress={() => void submitReport()}
+              />
+            ) : null}
+            <Button
+              label={i18n.t('chats:conversationOptions.reportClose')}
+              variant="outline"
+              onPress={() => setReportVisible(false)}
+            />
+          </>
+        ) : (
+          <>
+            <Text style={{ color: colors.text, fontFamily: 'Inter_600SemiBold' }}>
+              {i18n.t('chats:conversationOptions.reportReason')}
+            </Text>
+            {reportReasons.map((reason) => (
+              <Pressable
+                key={reason}
+                accessibilityRole="radio"
+                accessibilityLabel={i18n.t(`chats:conversationOptions.reportReasons.${reason}`)}
+                accessibilityState={{ checked: reportReason === reason }}
+                onPress={() => {
+                  setReportReason(reason);
+                  setReportSuccess(null);
+                  setReportPendingSubmission(null);
+                  setReportError('');
+                }}
+                style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: spacing.md }}
+              >
+                <View style={{
+                  width: 22,
+                  height: 22,
+                  borderRadius: radii.pill,
+                  borderWidth: 1,
+                  borderColor: reportReason === reason ? colors.primary : colors.border,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}>
+                  {reportReason === reason ? <View style={{ width: 10, height: 10, borderRadius: radii.pill, backgroundColor: colors.primary }} /> : null}
+                </View>
+                <Text style={{ flex: 1, color: colors.text }}>
+                  {i18n.t(`chats:conversationOptions.reportReasons.${reason}`)}
+                </Text>
+              </Pressable>
+            ))}
+            <TextInput
+              accessibilityLabel={i18n.t('chats:conversationOptions.reportComment')}
+              value={reportComment}
+              onChangeText={(value) => {
+                setReportComment(value);
+                setReportPendingSubmission(null);
+                setReportError('');
+              }}
+              placeholder={i18n.t('chats:conversationOptions.reportComment')}
+              placeholderTextColor={colors.mutedText}
+              maxLength={500}
+              multiline
+              style={{ minHeight: 90, padding: spacing.md, borderRadius: radii.md, borderWidth: 1, borderColor: colors.border, color: colors.text, textAlignVertical: 'top' }}
+            />
+            <Pressable
+              accessibilityRole="checkbox"
+              accessibilityLabel={i18n.t('chats:conversationOptions.reportAttachMessages')}
+              accessibilityHint={i18n.t('chats:conversationOptions.reportAttachDetails')}
+              accessibilityState={{ checked: reportAttachMessages }}
+              onPress={() => {
+                setReportAttachMessages((value) => !value);
+                setReportPendingSubmission(null);
+                setReportError('');
+              }}
+              style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: spacing.md }}
+            >
+              <View style={{
+                width: 22,
+                height: 22,
+                borderRadius: radii.sm,
+                borderWidth: 1,
+                borderColor: reportAttachMessages ? colors.primary : colors.border,
+                backgroundColor: reportAttachMessages ? colors.primary : 'transparent',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}>
+                {reportAttachMessages ? <Text style={{ color: colors.onPrimary }}>✓</Text> : null}
+              </View>
+              <Text style={{ flex: 1, color: colors.text }}>
+                {i18n.t('chats:conversationOptions.reportAttachMessages')}
+              </Text>
+            </Pressable>
+            <Text style={{ color: colors.mutedText, fontSize: typography.caption }}>
+              {i18n.t('chats:conversationOptions.reportAttachDetails')}
+            </Text>
+            {reportError ? <Text accessibilityRole="alert" style={{ color: colors.danger }}>{reportError}</Text> : null}
+            <Button
+              label={i18n.t(reportError ? 'chats:conversationOptions.reportRetry' : 'chats:conversationOptions.reportSend')}
+              loading={reportSubmitting}
+              disabled={!reportReason}
+              variant="danger"
+              onPress={() => void submitReport()}
+            />
+          </>
         )}
       </BottomSheet>
       <BottomSheet

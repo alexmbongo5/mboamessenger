@@ -22,7 +22,32 @@
     "unblockConfirm": "Débloquer",
     "deleteTitle": "Supprimer cette discussion ?",
     "deleteMessage": "Elle disparaîtra de ta liste et réapparaîtra si un nouveau message arrive.",
-    "deleteConfirm": "Supprimer"
+    "deleteConfirm": "Supprimer",
+    "report": "Signaler",
+    "reportAndBlock": "Signaler et bloquer",
+    "reportTitle": "Signaler ce compte",
+    "reportReason": "Choisis un motif",
+    "reportReasons": {
+      "spam": "Spam",
+      "harassment_threats": "Harcèlement ou menaces",
+      "inappropriate_sexual": "Contenu inapproprié ou sexuel",
+      "scam_fraud": "Arnaque ou fraude",
+      "impersonation": "Usurpation d’identité",
+      "illegal_content": "Contenu illégal",
+      "other": "Autre"
+    },
+    "reportComment": "Commentaire facultatif",
+    "reportAttachMessages": "Joindre les derniers messages de cette discussion à l’administrateur",
+    "reportAttachDetails": "Si tu coches cette option, l’administrateur recevra une copie du texte et des références des médias des 10 derniers messages au maximum. Le contact signalé ne sera pas informé.",
+    "reportSending": "Envoi du signalement…",
+    "reportSend": "Envoyer",
+    "reportSent": "Merci, ton signalement a été envoyé.",
+    "reportQueued": "Signalement enregistré, il sera envoyé dès que le réseau revient.",
+    "reportError": "Le signalement n’a pas pu être envoyé.",
+    "reportRetry": "Réessayer",
+    "reportClose": "Fermer",
+    "reportBlockConfirmation": "Merci, ton signalement a été envoyé et le contact a été bloqué.",
+    "reportBlockError": "Le signalement a été envoyé, mais le blocage a échoué. Réessaie depuis la fiche du contact."
   },
   "presence": {
     "typing": "écrit…",

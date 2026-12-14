@@ -241,10 +241,7 @@ export function GroupManagementSheet({
   };
 
   const updateProfile = async () => {
-    if (!accessToken || !canEditGroupInfo || isOnline === false) {
-      if (isOnline === false) setErrorMessage('Connecte-toi à Internet pour modifier les informations du groupe.');
-      return;
-    }
+    if (!accessToken || !canEditGroupInfo || isOnline === false) return;
     setIsSavingProfile(true);
     setErrorMessage('');
     try {
@@ -262,7 +259,6 @@ export function GroupManagementSheet({
 
   const uploadAvatar = async (uri: string): Promise<boolean> => {
     if (!accessToken || isOnline === false) {
-      setErrorMessage('Connecte-toi à Internet pour modifier l’icône du groupe.');
       return false;
     }
     const previousAvatarUrl = optimisticAvatarUrl;
@@ -522,11 +518,6 @@ export function GroupManagementSheet({
         <Text style={{ color: colors.mutedText, fontSize: typography.caption }}>
           {canEditGroupInfo ? 'Touchez la photo pour l’agrandir' : 'Photo du groupe'}
         </Text>
-        {isOnline === false && canEditGroupInfo ? (
-          <Text style={{ color: colors.mutedText, fontSize: typography.caption, textAlign: 'center' }}>
-            Connecte-toi à Internet pour modifier l’icône du groupe.
-          </Text>
-        ) : null}
         {isUploadingAvatar ? (
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
             <Text accessibilityLiveRegion="polite" style={{ color: colors.mutedText, fontSize: typography.caption }}>

@@ -38,7 +38,10 @@
   },
   "states": {
     "loading": "Loading…",
-    "offline": "You are offline."
+    "offline": "Offline"
+  },
+  "accountDeletion": {
+    "success": "Your account has been deleted successfully"
   },
   "messageStatus": {
     "sending": "Pending",

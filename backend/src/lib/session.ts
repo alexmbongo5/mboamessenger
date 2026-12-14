@@ -22,7 +22,28 @@ export async function verifyUserSessionClaims(
     : null;
 }
 
-export async function revokeUserWebSockets(env: Bindings, userId: string): Promise<void> {
+export async function isDeletedAccountSession(
+  token: string,
+  secret: string | undefined,
+  db: Bindings['DB'],
+): Promise<boolean> {
+  const claims = await verifyAccessTokenClaims(token, secret);
+  if (!claims) return false;
+  const user = await db.prepare(
+    'SELECT deleted_at FROM users WHERE id = ? LIMIT 1',
+  ).bind(claims.userId).first<{ deleted_at: string | null }>();
+  if (user) return user.deleted_at !== null;
+  const deletion = await db.prepare(
+    'SELECT 1 AS deleted FROM account_deletion_jobs WHERE user_id = ? LIMIT 1',
+  ).bind(claims.userId).first<{ deleted: number }>();
+  return Boolean(deletion);
+}
+
+export async function revokeUserWebSockets(
+  env: Bindings,
+  userId: string,
+  options: { code?: 4001 | 4004; reason?: string } = {},
+): Promise<void> {
   const namespace = env.CONVERSATIONS;
   if (!namespace) return;
   const conversations = await env.DB.prepare(
@@ -39,7 +60,11 @@ export async function revokeUserWebSockets(env: Bindings, userId: string): Promi
       new Request('https://conversation-hub/api/conversations/revoke-user', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId }),
+        body: JSON.stringify({
+          userId,
+          code: options.code ?? 4001,
+          reason: options.reason ?? 'Session expired',
+        }),
       }),
     );
     if (!response.ok) throw new Error('Durable Object rejected session revocation.');

@@ -23,6 +23,7 @@ describe('GET /api/health', () => {
         bindings: {
           r2: true,
           durable_objects: true,
+          push_delivery_registry: true,
         },
         server_time: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
       },

@@ -51,6 +51,7 @@ describe('shared account landing page', () => {
     expect(html).toContain('twitter:card');
     expect(html).toContain('https://api.mboamessenger.com/api/profile-avatars/user/photo');
     expect(html).toContain('&lt;Ama &amp; K&gt;');
+    expect(html).toContain('https://play.google.com/store/apps/details?id=com.mboa.messenger');
     expect(html).not.toContain('private@example.test');
     expect(html).not.toContain('internal-id');
     expect(queries).toBe(1);
@@ -72,13 +73,13 @@ describe('shared account landing page', () => {
 });
 
 describe('Android App Links metadata', () => {
-  it('publishes the package and configured signing certificate fingerprint', async () => {
-    const fingerprint = 'AA'.repeat(32);
+  it('publishes the package and configured signing certificate fingerprints', async () => {
+    const fingerprints = ['AA'.repeat(32), 'BB'.repeat(32)];
     const DB = { prepare: () => { throw new Error('D1 should not be queried'); } } as unknown as D1Database;
     const response = await app.request(
       'https://mboamessenger.com/.well-known/assetlinks.json',
       {},
-      environment(DB, { ANDROID_SHA256_CERT_FINGERPRINT: fingerprint }),
+      environment(DB, { ANDROID_SHA256_CERT_FINGERPRINT: fingerprints.join(',') }),
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual([{
@@ -86,7 +87,10 @@ describe('Android App Links metadata', () => {
       target: {
         namespace: 'android_app',
         package_name: 'com.mboa.messenger',
-        sha256_cert_fingerprints: [`${'AA:'.repeat(31)}AA`],
+        sha256_cert_fingerprints: [
+          `${'AA:'.repeat(31)}AA`,
+          `${'BB:'.repeat(31)}BB`,
+        ],
       },
     }]);
   });

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
-import { adminApi, getApiErrorMessage } from '../api/client';
+import { adminApi, getApiErrorMessage, type AdminReport } from '../api/client';
 import { useAuthStore } from '../store/auth';
 import { useTheme } from '../theme/ThemeProvider';
 import { radii, spacing, typography } from '../theme/tokens';
@@ -16,6 +16,13 @@ import { Toast } from './Toast';
 type AdminUser = Awaited<ReturnType<typeof adminApi.searchUsers>>[number];
 type AdminStory = Awaited<ReturnType<typeof adminApi.getAllStories>>[number];
 type AdminGroup = Awaited<ReturnType<typeof adminApi.searchGroups>>[number];
+type AdminReportDetail = Awaited<ReturnType<typeof adminApi.getReport>>;
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
 
 function confirmAction(title: string, message: string): Promise<boolean> {
   if (Platform.OS === 'web') {
@@ -29,7 +36,7 @@ function confirmAction(title: string, message: string): Promise<boolean> {
   });
 }
 
-export function AdministrationScreen() {
+export function AdministrationScreen({ initialReportId }: { initialReportId?: string }) {
   const { t } = useTranslation('admin');
   const { colors } = useTheme();
   const router = useRouter();
@@ -39,6 +46,9 @@ export function AdministrationScreen() {
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [searching, setSearching] = useState(false);
   const [stories, setStories] = useState<AdminStory[]>([]);
+  const [reports, setReports] = useState<AdminReport[]>([]);
+  const [loadingReports, setLoadingReports] = useState(false);
+  const [selectedReport, setSelectedReport] = useState<AdminReportDetail | null>(null);
   const [loadingStories, setLoadingStories] = useState(false);
   const [groupQuery, setGroupQuery] = useState('');
   const [groups, setGroups] = useState<AdminGroup[]>([]);
@@ -57,9 +67,60 @@ export function AdministrationScreen() {
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
 
+  const loadReports = async () => {
+    if (!accessToken) return;
+    setLoadingReports(true);
+    setError('');
+    try {
+      setReports(await adminApi.listReports(accessToken));
+    } catch (cause) {
+      setError(getApiErrorMessage(cause, t('errors.reports')));
+    } finally {
+      setLoadingReports(false);
+    }
+  };
+
+  const openReport = async (reportId: string) => {
+    if (!accessToken) return;
+    setBusy(true);
+    setError('');
+    try {
+      setSelectedReport(await adminApi.getReport(reportId, accessToken));
+    } catch (cause) {
+      setError(getApiErrorMessage(cause, t('errors.reportDetail')));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const changeReportStatus = async (status: AdminReport['status']) => {
+    if (!accessToken || !selectedReport) return;
+    setBusy(true);
+    setError('');
+    try {
+      await adminApi.updateReportStatus(selectedReport.id, status, accessToken);
+      setSelectedReport((current) => current ? { ...current, status } : current);
+      setReports((current) => current.map((report) => report.id === selectedReport.id
+        ? { ...report, status }
+        : report));
+    } catch (cause) {
+      setError(getApiErrorMessage(cause, t('errors.action')));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (user?.role !== 'admin') router.replace('/(app)/(tabs)');
   }, [router, user?.role]);
+
+  useEffect(() => {
+    if (accessToken && user?.role === 'admin') void loadReports();
+  }, [accessToken, user?.role]);
+
+  useEffect(() => {
+    if (initialReportId && accessToken && user?.role === 'admin') void openReport(initialReportId);
+  }, [accessToken, initialReportId, user?.role]);
 
   useEffect(() => {
     if (!accessToken || query.trim().length < 2) {
@@ -257,6 +318,30 @@ export function AdministrationScreen() {
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <Header title={t('title')} onBack={() => router.back()} />
       <ScrollView contentContainerStyle={{ width: '100%', maxWidth: 720, alignSelf: 'center', padding: spacing.md, paddingBottom: spacing.xxl, gap: spacing.md }}>
+        <View style={{ gap: spacing.sm }}>
+          <Text style={{ color: colors.text, fontFamily: 'Inter_700Bold', fontSize: typography.body }}>{t('reports.title')}</Text>
+          <Button label={t('reports.load')} loading={loadingReports} variant="outline" onPress={() => void loadReports()} />
+          {reports.length === 0 && !loadingReports ? (
+            <Text style={{ color: colors.mutedText, fontSize: typography.secondary }}>{t('reports.empty')}</Text>
+          ) : null}
+          {reports.map((report) => (
+            <Pressable
+              key={report.id}
+              accessibilityRole="button"
+              accessibilityLabel={t('reports.openDetails', { id: report.id.slice(0, 8) })}
+              onPress={() => void openReport(report.id)}
+              style={{ minHeight: 56, padding: spacing.md, gap: spacing.xs, justifyContent: 'center', borderRadius: radii.md, backgroundColor: colors.surface }}
+            >
+              <Text style={{ color: colors.text, fontFamily: 'Inter_600SemiBold' }}>
+                {t(`reports.statusOptions.${report.status}`)} · {t(`reports.type.${report.targetType}`)} · @{report.targetUsername}
+              </Text>
+              <Text style={{ color: colors.mutedText, fontSize: typography.caption }}>
+                {t('reports.reporter', { username: report.reporterUsername })} · {t(`reports.reasons.${report.reason}`)}
+              </Text>
+              <Text style={{ color: colors.mutedText, fontSize: typography.caption }}>{report.createdAt}</Text>
+            </Pressable>
+          ))}
+        </View>
         <Text style={{ color: colors.text, fontFamily: 'Inter_700Bold', fontSize: typography.body }}>{t('badges')}</Text>
         <TextInput
           accessibilityLabel={t('searchUsers')}
@@ -353,6 +438,90 @@ export function AdministrationScreen() {
           <Text style={{ flex: 1, color: colors.text }}>{t('announcementConfirm')}</Text>
         </Pressable>
         <Button label={t('sendAnnouncement')} loading={busy} disabled={!announcementConfirmed} onPress={() => void submitAnnouncement()} />
+      </BottomSheet>
+      <BottomSheet
+        visible={Boolean(selectedReport)}
+        title={selectedReport ? t('reports.openDetails', { id: selectedReport.id.slice(0, 8) }) : t('reports.title')}
+        onClose={() => setSelectedReport(null)}
+        scrollable
+      >
+        {selectedReport ? (
+          <>
+            <Text style={{ color: colors.text }}>{t('reports.reporter', { username: selectedReport.reporterUsername })}</Text>
+            <Text style={{ color: colors.text }}>
+              {t('reports.target', { username: selectedReport.targetUsername, name: selectedReport.targetDisplayName })}
+            </Text>
+            <Text style={{ color: colors.text }}>
+              {t('reports.type.' + selectedReport.targetType)} · {t('reports.reason')}: {t('reports.reasons.' + selectedReport.reason)}
+            </Text>
+            <Text style={{ color: colors.text }}>{t('reports.date')}: {selectedReport.createdAt}</Text>
+            <Text style={{ color: colors.text }}>
+              {t('reports.comment')}: {selectedReport.comment || t('reports.noComment')}
+            </Text>
+            <Text style={{ color: colors.mutedText }}>
+              {t('reports.platform')}: {selectedReport.platform} · {t('reports.version')}: {selectedReport.appVersion || '—'}
+            </Text>
+            {selectedReport.conversationId ? (
+              <Text style={{ color: colors.mutedText }}>
+                {t('reports.conversation')}: {selectedReport.conversationId}
+              </Text>
+            ) : null}
+            {selectedReport.blockAfter ? <Text style={{ color: colors.mutedText }}>{t('reports.blockAfter')}</Text> : null}
+            {selectedReport.duplicateCount > 1 ? (
+              <Text style={{ color: colors.mutedText }}>{t('reports.duplicates', { count: selectedReport.duplicateCount })}</Text>
+            ) : null}
+            {Array.isArray(selectedReport.evidenceMessages) ? (
+              <View style={{ gap: spacing.sm }}>
+                <Text style={{ color: colors.text, fontFamily: 'Inter_600SemiBold' }}>
+                  {t('reports.evidence', { count: selectedReport.evidenceMessages.length })}
+                </Text>
+                {selectedReport.evidenceMessages.map((entry, index) => {
+                  const record = asRecord(entry);
+                  const media = Array.isArray(record?.media) ? record.media : [];
+                  return (
+                    <View key={typeof record?.id === 'string' ? record.id : `evidence-${index}`} style={{ padding: spacing.sm, gap: spacing.xs, borderRadius: radii.md, backgroundColor: colors.raised }}>
+                      <Text style={{ color: colors.mutedText, fontSize: typography.caption }}>
+                        {typeof record?.createdAt === 'string' ? record.createdAt : ''}
+                      </Text>
+                      <Text selectable style={{ color: colors.text }}>
+                        {typeof record?.text === 'string' ? record.text : ''}
+                      </Text>
+                      {media.map((item, mediaIndex) => {
+                        const mediaRecord = asRecord(item);
+                        const mediaId = typeof mediaRecord?.id === 'string' ? mediaRecord.id : `${index}-${mediaIndex}`;
+                        return <Text key={mediaId} style={{ color: colors.mutedText }}>{t('reports.media', { id: mediaId })}</Text>;
+                      })}
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
+            <Text style={{ color: colors.text, fontFamily: 'Inter_600SemiBold' }}>{t('reports.status')}</Text>
+            {(['new', 'in_progress', 'treated'] as const).map((status) => (
+              <Pressable
+                key={status}
+                accessibilityRole="radio"
+                accessibilityLabel={t(`reports.statusOptions.${status}`)}
+                accessibilityState={{ checked: selectedReport.status === status, disabled: busy }}
+                disabled={busy}
+                onPress={() => void changeReportStatus(status)}
+                style={{ minHeight: 48, justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: radii.md, borderWidth: 1, borderColor: selectedReport.status === status ? colors.primary : colors.border, backgroundColor: selectedReport.status === status ? colors.primarySoft : 'transparent' }}
+              >
+                <Text style={{ color: colors.text }}>{t(`reports.statusOptions.${status}`)}</Text>
+              </Pressable>
+            ))}
+            {selectedReport.targetUserId ? (
+              <Button
+                label={t('reports.showAccount')}
+                variant="outline"
+                onPress={() => {
+                  setQuery(selectedReport.targetUsername);
+                  setSelectedReport(null);
+                }}
+              />
+            ) : null}
+          </>
+        ) : null}
       </BottomSheet>
       <Toast message={toast} visible={Boolean(toast)} tone="success" />
     </View>

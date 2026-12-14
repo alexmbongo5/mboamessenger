@@ -1,6 +1,7 @@
 {
-  "schemaVersion": "0042_push_token_platform.sql",
+  "schemaVersion": "0045_account_deletion_jobs.sql",
   "tables": [
+    "account_deletion_jobs",
     "admin_audit_log",
     "admin_broadcast_limits",
     "admin_rate_limits",
@@ -40,6 +41,8 @@
     "posts",
     "profile_avatar_uploads",
     "push_tokens",
+    "reports",
+    "report_rate_limits",
     "status_updates",
     "stories",
     "story_privacy",
@@ -53,6 +56,15 @@
     "websocket_tickets"
   ],
   "requiredColumns": {
+    "account_deletion_jobs": [
+      "user_id",
+      "avatar_key",
+      "created_at",
+      "attempts",
+      "next_attempt_at",
+      "last_error",
+      "completed_at"
+    ],
     "admin_audit_log": [
       "id",
       "admin_id",
@@ -101,6 +113,7 @@
       "shared_post_id",
       "seq"
     ],
+    "media_cleanup": ["id", "media_id", "media_key", "thumb_key", "queued_at"],
     "participants": [
       "conversation_id",
       "user_id",
@@ -110,7 +123,35 @@
       "deleted_at",
       "cleared_before_seq"
     ],
-    "push_tokens": ["token", "user_id", "platform", "show_preview", "sound", "vibration"],
+    "push_tokens": ["token", "user_id", "installation_id", "platform", "show_preview", "sound", "vibration"],
+    "reports": [
+      "id",
+      "idempotency_key",
+      "merged_idempotency_keys",
+      "reporter_id",
+      "reporter_username",
+      "target_type",
+      "target_id",
+      "target_user_id",
+      "target_username",
+      "target_display_name",
+      "target_avatar_url",
+      "reason",
+      "comment",
+      "conversation_id",
+      "block_after",
+      "app_version",
+      "platform",
+      "evidence_messages",
+      "status",
+      "duplicate_count",
+      "created_at",
+      "last_reported_at",
+      "email_attempts",
+      "email_next_attempt_at",
+      "email_sent_at"
+    ],
+    "report_rate_limits": ["user_id", "window_started_at", "request_count"],
     "password_resets": [
       "id",
       "user_id",
@@ -163,6 +204,7 @@
     ]
   },
   "indexes": [
+    "idx_account_deletion_jobs_pending",
     "idx_admin_audit_log_created_at",
     "idx_auth_login_attempts_window",
     "idx_blocks_blocked",
@@ -212,6 +254,11 @@
     "idx_posts_share_count",
     "idx_profile_avatar_uploads_expiry",
     "idx_push_tokens_user_id",
+    "idx_push_tokens_installation_id",
+    "idx_reports_email_retry",
+    "idx_reports_reporter_created",
+    "idx_reports_status_created",
+    "idx_reports_target_recent",
     "idx_status_updates_active",
     "idx_status_updates_user_active",
     "idx_stories_active_feed",

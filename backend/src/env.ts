@@ -19,6 +19,7 @@ export type Bindings = {
 
 export type WorkerBindings = Bindings & {
   CONVERSATIONS: DurableObjectNamespace;
+  PUSH_DELIVERIES?: DurableObjectNamespace;
   STATUS_MEDIA: R2Bucket;
   CF_VERSION_METADATA?: WorkerVersionMetadata;
 };

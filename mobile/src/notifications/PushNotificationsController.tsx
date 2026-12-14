@@ -18,9 +18,11 @@ import { Button } from '../components/Button';
 import { AppIcon } from '../components/AppIcon';
 import { Username } from '../components/Username';
 import { useAuthStore } from '../store/auth';
+import { useSessionLifecycleStore } from '../store/sessionLifecycle';
 import { useTheme } from '../theme/ThemeProvider';
 import { radii, spacing, typography } from '../theme/tokens';
 import { getLocalConversation } from '../data/localDatabase';
+import { claimMessageNotification } from './notifiedMessages';
 import {
   configurePushChannels,
   requestPushPermission,
@@ -29,6 +31,7 @@ import {
 } from './pushService';
 
 type ForegroundPush = {
+  messageId?: string;
   conversationId: string;
   title: string;
   body: string;
@@ -42,6 +45,7 @@ function readPush(notification: Notifications.Notification): ForegroundPush | nu
   const data = notification.request.content.data ?? {};
   if (typeof data.conversationId !== 'string') return null;
   return {
+    messageId: typeof data.messageId === 'string' ? data.messageId : undefined,
     conversationId: data.conversationId,
     title: notification.request.content.title ?? 'Nouveau message',
     body: notification.request.content.body ?? '',
@@ -60,6 +64,7 @@ export function PushNotificationsController() {
   const routeParams = useLocalSearchParams<{ id?: string }>();
   const accessToken = useAuthStore((state) => state.accessToken);
   const userId = useAuthStore((state) => state.user?.id);
+  const sessionEnded = useSessionLifecycleStore((state) => state.sessionEnded);
   const enabled = useAuthStore((state) => state.notificationsEnabled);
   const promptCompleted = useAuthStore((state) => state.pushPromptCompleted);
   const setPromptCompleted = useAuthStore((state) => state.setPushPromptCompleted);
@@ -75,7 +80,14 @@ export function PushNotificationsController() {
   const preferences: PushPreferences = { enabled, showPreview, sound, vibration };
 
   useEffect(() => {
-    if (!accessToken || Platform.OS === 'web') return;
+    if (!sessionEnded) return;
+    setForegroundPush(null);
+    setPromptVisible(false);
+    setPermissionError('');
+  }, [sessionEnded]);
+
+  useEffect(() => {
+    if (!accessToken || Platform.OS === 'web' || sessionEnded) return;
     let active = true;
     const appState = AppState.addEventListener('change', (state) => {
       if (state !== 'active') return;
@@ -119,10 +131,10 @@ export function PushNotificationsController() {
       active = false;
       appState.remove();
     };
-  }, [accessToken, userId, enabled, showPreview, sound, vibration, promptCompleted]);
+  }, [accessToken, enabled, promptCompleted, sessionEnded, showPreview, sound, userId, vibration]);
 
   useEffect(() => {
-    if (Platform.OS === 'web') return;
+    if (Platform.OS === 'web' || sessionEnded) return;
     Notifications.setNotificationHandler({
       handleNotification: async (notification) => {
         const next = readPush(notification);
@@ -162,8 +174,11 @@ export function PushNotificationsController() {
     });
     const received = Notifications.addNotificationReceivedListener((notification) => {
       const next = readPush(notification);
-      if (!next || (pathname.includes('/conversation/') && routeParams.id === next.conversationId)) return;
-      void getLocalConversation(next.conversationId).then((conversation) => {
+      if (!next) return;
+      void (async () => {
+        if (next.messageId && !await claimMessageNotification(next.messageId)) return;
+        if (pathname.includes('/conversation/') && routeParams.id === next.conversationId) return;
+        const conversation = await getLocalConversation(next.conversationId);
         const now = Math.floor(Date.now() / 1000);
         const muted = conversation?.mutedUntil === 0
           || conversation?.mutedUntil !== null
@@ -172,9 +187,15 @@ export function PushNotificationsController() {
         if (muted) return;
         if (vibration && Platform.OS !== 'web') Vibration.vibrate();
         setForegroundPush(next);
+        if (next.messageId) {
+          console.info('message_notification_displayed', {
+            messageId: next.messageId,
+            source: 'local',
+          });
+        }
         if (timerRef.current) clearTimeout(timerRef.current);
         timerRef.current = setTimeout(() => setForegroundPush(null), 5000);
-      }).catch((error: unknown) => {
+      })().catch((error: unknown) => {
         console.error('Impossible de vérifier la sourdine avant l’affichage de la notification.', error);
       });
     });
@@ -204,7 +225,7 @@ export function PushNotificationsController() {
       response.remove();
       if (timerRef.current) clearTimeout(timerRef.current);
     };
-  }, [enabled, pathname, routeParams.id, router, sound, vibration]);
+  }, [enabled, pathname, routeParams.id, router, sessionEnded, sound, vibration]);
 
   const activate = async () => {
     setPermissionError('');

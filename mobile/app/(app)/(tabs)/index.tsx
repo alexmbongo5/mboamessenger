@@ -43,7 +43,6 @@ import { AppIconButton } from '../../../src/components/AppIconButton';
 import { BottomSheet } from '../../../src/components/BottomSheet';
 import { EmptyState } from '../../../src/components/EmptyState';
 import { Skeleton } from '../../../src/components/Skeleton';
-import { SyncBanner } from '../../../src/components/SyncBanner';
 import {
   clearLocalConversationMessages,
   getLocalConversation,
@@ -888,7 +887,6 @@ export default function DiscussionsScreen() {
 
   const requestBlockChange = (current: Conversation, blocked: boolean) => {
     if (!accessToken || !current.peerUserId || current.type !== 'direct' || isOnline === false) {
-      if (isOnline === false) showToast('Connecte-toi à Internet pour modifier un blocage.');
       return;
     }
     const peerUserId = current.peerUserId;
@@ -1443,8 +1441,6 @@ export default function DiscussionsScreen() {
             </View>
           </Animated.View>
         ) : null}
-
-        <SyncBanner />
 
         <ScrollView
           horizontal

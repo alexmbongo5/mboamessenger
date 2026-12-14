@@ -64,6 +64,7 @@ for (const requiredFile of [
 }
 
 const redirects = readFileSync(path.join(outputDirectory, '_redirects'), 'utf8');
+const headers = readFileSync(path.join(outputDirectory, '_headers'), 'utf8');
 const privacyRewriteIndex = redirects.indexOf('/confidentialite /politique 200');
 const nodeModulesRewriteIndex = redirects.indexOf(
   '/assets/node_modules/* /assets/_node_modules/:splat 200',
@@ -80,6 +81,9 @@ if (
   || sharedAccountRewriteIndex > appRewriteIndex
 ) {
   throw new Error('Web export is missing a required Pages rewrite.');
+}
+if (!/\/\*\r?\n  Cache-Control: no-cache, no-store, must-revalidate/.test(headers)) {
+  throw new Error('Web export does not disable caching for SPA routes.');
 }
 
 const staticDirectory = path.join(outputDirectory, '_expo', 'static', 'js', 'web');

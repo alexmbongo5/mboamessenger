@@ -8,6 +8,7 @@ import { EXPECTED_SCHEMA_VERSION } from './lib/schema-version';
 import {
   CSRF_COOKIE_NAME,
   SESSION_COOKIE_NAME,
+  clearedSessionCookies,
   getCookieValue,
   isFirstPartyWebSessionRequest,
 } from './lib/web-session';
@@ -31,8 +32,11 @@ import postsRoutes, { purgeExpiredPostUploads, purgeOrphanedSocialMedia } from '
 import pushRoutes from './routes/push';
 import receiptRoutes from './routes/receipts';
 import shareRoutes from './routes/share';
+import reportsRoutes, { retryPendingReportEmails } from './routes/reports';
 import { ConversationHub } from './durable-objects/ConversationHub';
+import { PushDeliveryRegistry } from './durable-objects/PushDeliveryRegistry';
 import { purgeExpiredAdminAccounts } from './lib/admin-account-cleanup';
+import { processPendingAccountDeletions } from './lib/account-deletion';
 
 type AppEnvironment = {
   Bindings: WorkerBindings;
@@ -131,6 +135,8 @@ app.route('/messages', messageRoutes);
 app.route('/api/blocks', blocksRoutes);
 app.route('/blocks', blocksRoutes);
 app.route('/api/posts', postsRoutes);
+app.route('/api/reports', reportsRoutes);
+app.route('/reports', reportsRoutes);
 app.route('/api/statuses', statusRoutes);
 app.route('/api/stories', storiesRoutes);
 app.route('/api/users', usersRoutes);
@@ -182,12 +188,14 @@ const healthHandler: Handler<AppEnvironment> = async (context) => {
   const bindings = {
     r2: Boolean(env?.STATUS_MEDIA),
     durable_objects: Boolean(env?.CONVERSATIONS),
+    push_delivery_registry: Boolean(env?.PUSH_DELIVERIES),
   };
   const healthy =
     d1Status === 'ok' &&
     schemaStatus === 'ok' &&
     bindings.r2 &&
-    bindings.durable_objects;
+    bindings.durable_objects &&
+    bindings.push_delivery_registry;
 
   return context.json(
     {
@@ -232,6 +240,14 @@ app.notFound((context) =>
 
 app.onError((error, context) => {
   if (error instanceof ApiError) {
+    if (
+      error.code === 'ACCOUNT_DELETED'
+      && isFirstPartyWebSessionRequest(context.req.raw, context.env)
+    ) {
+      for (const cookie of clearedSessionCookies()) {
+        context.header('Set-Cookie', cookie, { append: true });
+      }
+    }
     console.warn('API request rejected', {
       requestId: context.get('requestId'),
       method: context.req.method,
@@ -274,6 +290,7 @@ app.onError((error, context) => {
 });
 
 export { ConversationHub };
+export { PushDeliveryRegistry };
 export { app };
 
 export default {
@@ -291,6 +308,8 @@ export default {
       purgeExpiredWebSocketTickets(env),
       purgeExpiredAuthCodes(env),
       purgeExpiredAdminAccounts(env),
+      retryPendingReportEmails(env),
+      processPendingAccountDeletions(env),
     ]));
   },
 };

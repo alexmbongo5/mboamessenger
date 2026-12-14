@@ -40,9 +40,42 @@ function makeMessagePushInput(
 }
 
 function makeEnv(DB: WorkerBindings['DB']): WorkerBindings {
+  const states = new Map<string, { status: string; attempt: number; retryable: boolean }>();
+  const PUSH_DELIVERIES = {
+    idFromName: (name: string) => name,
+    get: (name: string) => ({
+      fetch: async (request: Request) => {
+        const body = await request.json() as { messageId: string; installationId: string };
+        const key = `${name}:${body.messageId}:${body.installationId}`;
+        const path = new URL(request.url).pathname;
+        const state = states.get(key);
+        if (path === '/claim') {
+          if (!state) {
+            states.set(key, { status: 'sending', attempt: 1, retryable: false });
+            return Response.json({ claimed: true, attempt: 1 });
+          }
+          if (state.status === 'failed' && state.retryable && state.attempt < 6) {
+            state.status = 'sending';
+            state.attempt += 1;
+            state.retryable = false;
+            return Response.json({ claimed: true, attempt: state.attempt });
+          }
+          return Response.json({ claimed: false, status: state.status });
+        }
+        if (path === '/sent') {
+          if (state) state.status = 'sent';
+        } else if (path === '/failed' && state) {
+          state.status = 'failed';
+          state.retryable = new URL(request.url).searchParams.get('retryable') === 'true';
+        }
+        return Response.json({ updated: true });
+      },
+    }),
+  };
   return {
     DB,
     DELIVERY_RECEIPT_SECRET: 'test-delivery-receipt-secret-32-bytes',
+    PUSH_DELIVERIES: PUSH_DELIVERIES as unknown as DurableObjectNamespace,
   } as WorkerBindings;
 }
 
@@ -93,7 +126,10 @@ describe('message push delivery', () => {
     await expect(sendMessagePushNotifications(
       makeEnv(DB),
       makeMessagePushInput(recipients, 'text', 'Bonjour'),
-    )).resolves.toBe(false);
+    )).resolves.toEqual({
+      acceptedRecipientIds: [],
+      failedRecipientIds: ['user_1', 'user_2'],
+    });
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     const requestSizes = fetchMock.mock.calls.map(([, init]) =>
@@ -111,7 +147,10 @@ describe('message push delivery', () => {
     await expect(sendMessagePushNotifications(
       makeEnv(DB),
       makeMessagePushInput([makeRecipient(1)], 'text', 'Bonjour'),
-    )).resolves.toBe(false);
+    )).resolves.toEqual({
+      acceptedRecipientIds: [],
+      failedRecipientIds: ['user_1'],
+    });
 
     expect(errorLog).toHaveBeenCalledWith('Expo message push request failed.', {
       status: 400,
@@ -140,6 +179,7 @@ describe('message push delivery', () => {
       DB,
       EXPO_ACCESS_TOKEN: 'test-expo-access-token',
       DELIVERY_RECEIPT_SECRET: 'test-delivery-receipt-secret-32-bytes',
+      PUSH_DELIVERIES: makeEnv(DB).PUSH_DELIVERIES,
     } as WorkerBindings;
 
     const sending = sendMessagePushNotifications(env, makeMessagePushInput([makeRecipient(1)], 'text', 'Bonjour'));
@@ -184,22 +224,22 @@ describe('message push delivery', () => {
     expect(secondBatch).toHaveLength(1);
     expect(firstBatch[0]).toMatchObject({
       body: 'Awa: Bonjour',
-      collapseId: 'conversation-123',
+      collapseId: 'message-123',
       threadId: 'conversation-123',
     });
     expect(secondBatch[0].body).toBe('Awa: New message');
-    expect(statements[0]).toContain('recipient.muted_until = 0');
+    expect(statements[0]).toContain('recipient.muted_at IS NULL');
     expect(statements[0]).toContain('recipient.user_id IN (');
   });
 
-  it('sends Android data-only pushes and iOS mutable notifications with signed receipt claims', async () => {
+  it('sends tagged Android system notifications and iOS notifications with signed receipt claims', async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({
       data: [{ status: 'error', details: { error: 'MessageRateExceeded' } }],
     }), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     const android = { ...makeRecipient(1), platform: 'android' as const };
-    const ios = { ...makeRecipient(2), platform: 'ios' as const, muted: 1 };
-    const { DB } = makeBindings([android, ios]);
+    const ios = { ...makeRecipient(2), platform: 'ios' as const };
+    const { DB, statements } = makeBindings([android, ios]);
 
     await sendMessagePushNotifications(
       makeEnv(DB),
@@ -211,6 +251,9 @@ describe('message push delivery', () => {
     const androidPush = sent.flat().find((push) => push.to === android.token);
     const iosPush = sent.flat().find((push) => push.to === ios.token);
     expect(androidPush).toMatchObject({
+      title: 'Discussion',
+      tag: 'message-123',
+      collapseId: 'message-123',
       priority: 'high',
       data: {
         messageId: 'message-123',
@@ -219,17 +262,96 @@ describe('message push delivery', () => {
         deliveryReceiptToken: expect.any(String),
       },
     });
-    expect(androidPush).not.toHaveProperty('title');
+
+    expect(androidPush).toHaveProperty('threadId', 'conversation-123');
     expect(iosPush).toMatchObject({
       mutableContent: true,
-      priority: 'normal',
-      interruptionLevel: 'passive',
-      sound: null,
+      priority: 'high',
+      interruptionLevel: 'active',
+      sound: 'default',
       data: {
         messageId: 'message-123',
         deliveryReceiptToken: expect.any(String),
       },
     });
+    expect(statements[0]).toContain('recipient.muted_at IS NULL');
+    expect(statements[0]).toContain('FROM blocks AS block');
+  });
+
+  it('reports only failed recipients so a retry does not resend accepted notifications', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      data: [
+        { status: 'ok' },
+        { status: 'error', details: { error: 'MessageRateExceeded' } },
+      ],
+    }), { status: 200 })));
+    const recipients = [makeRecipient(1), makeRecipient(2)];
+    const { DB } = makeBindings(recipients);
+
+    await expect(sendMessagePushNotifications(
+      makeEnv(DB),
+      makeMessagePushInput(recipients, 'text', 'Bonjour'),
+    )).resolves.toEqual({
+      acceptedRecipientIds: ['user_1'],
+      failedRecipientIds: ['user_2'],
+    });
+  });
+
+  it('does not submit the same message and installation twice after provider acceptance', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      data: [{ status: 'ok' }],
+    }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const recipient = makeRecipient(1);
+    const { DB } = makeBindings([recipient]);
+    const env = makeEnv(DB);
+
+    await sendMessagePushNotifications(env, makeMessagePushInput([recipient], 'text', 'Bonjour'));
+    await sendMessagePushNotifications(env, makeMessagePushInput([recipient], 'text', 'Bonjour'));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not resend after an ambiguous provider timeout', async () => {
+    const fetchMock = vi.fn(async () => {
+      throw new Error('simulated timeout');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const recipient = makeRecipient(1);
+    const { DB } = makeBindings([recipient]);
+    const env = makeEnv(DB);
+
+    await sendMessagePushNotifications(env, makeMessagePushInput([recipient], 'text', 'Bonjour'));
+    await sendMessagePushNotifications(env, makeMessagePushInput([recipient], 'text', 'Bonjour'));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends once to each distinct installation belonging to one recipient', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body)) as { to: string }[];
+      return new Response(JSON.stringify({
+        data: payload.map(() => ({ status: 'ok' })),
+      }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const recipients = [
+      { ...makeRecipient(1), user_id: 'same_user', token: 'ExpoPushToken[device_1]' },
+      { ...makeRecipient(2), user_id: 'same_user', token: 'ExpoPushToken[device_2]' },
+    ];
+    const { DB } = makeBindings(recipients);
+
+    await sendMessagePushNotifications(
+      makeEnv(DB),
+      makeMessagePushInput(recipients, 'text', 'Bonjour'),
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const sent = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as { to: string }[];
+    expect(sent.map((message) => message.to)).toEqual([
+      'ExpoPushToken[device_1]',
+      'ExpoPushToken[device_2]',
+    ]);
   });
 
   it('removes a token rejected as unregistered by Expo', async () => {

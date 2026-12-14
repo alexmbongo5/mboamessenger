@@ -29,7 +29,6 @@
     "archived": {
       "title": "Garder les discussions archivées",
       "loading": "Chargement de la préférence…",
-      "needsInternet": "Connexion requise pour modifier cette préférence",
       "description": "Les nouveaux messages ne les désarchivent pas"
     },
     "readReceipts": {
@@ -75,7 +74,23 @@
   },
   "help": {
     "contact": "Contacter l’assistance",
-    "contactDescription": "Nous écrire par e-mail"
+    "contactDescription": "Nous écrire par e-mail",
+    "mailFallbackTitle": "Aucune application e-mail",
+    "mailFallback": "Écris-nous à {{email}}. Tu peux copier cette adresse.",
+    "copyEmail": "Copier l’adresse",
+    "emailCopied": "Adresse copiée.",
+    "emailBodyIntro": "Décris le problème rencontré.",
+    "diagnosticsTitle": "Informations de diagnostic :",
+    "diagnosticUsername": "Nom d’utilisateur",
+    "diagnosticVersion": "Version de l’app",
+    "diagnosticSystem": "Système",
+    "diagnosticModel": "Modèle de l’appareil",
+    "diagnosticLanguage": "Langue",
+    "systemWeb": "Web",
+    "notAvailable": "Non disponible",
+    "errors": {
+      "copyEmail": "Impossible de copier l’adresse e-mail."
+    }
   },
   "about": {
     "version": "Version {{version}}"
@@ -137,8 +152,10 @@
     "confirmLabel": "Écris SUPPRIMER",
     "confirmWord": "SUPPRIMER",
     "confirmAction": "Supprimer définitivement",
+    "retry": "Réessayer",
     "errors": {
       "confirmWord": "Écris SUPPRIMER pour confirmer la suppression du compte.",
+      "retry": "Impossible de supprimer le compte pour le moment. Réessaie.",
       "localDataClear": "Compte supprimé. Impossible d’effacer toutes les données de cet appareil."
     }
   },

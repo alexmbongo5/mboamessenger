@@ -26,6 +26,7 @@ import { AppIcon } from '../AppIcon';
 import { AppIconButton } from '../AppIconButton';
 import { SharedVideo } from '../SharedVideo';
 import { radii, spacing, typography } from '../../theme/tokens';
+import { isSessionTerminated } from '../../store/sessionLifecycle';
 import type { MediaOrigin } from './PostMediaCard';
 
 type ViewerProps = {
@@ -49,9 +50,11 @@ class ViewerErrorBoundary extends Component<{ onRetry: () => void; children: Rea
     return { failed: true };
   }
   componentDidCatch(error: Error, info: ErrorInfo) {
+    if (isSessionTerminated()) return;
     console.warn('Post media viewer crashed.', error, info.componentStack);
   }
   render() {
+    if (isSessionTerminated()) return null;
     if (!this.state.failed) return this.props.children;
     return (
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#000', gap: spacing.md }}>
@@ -184,7 +187,7 @@ function PostMediaViewerContent({
         }
         return cached.uri;
       }
-      if (!isOnline) throw new Error(t('mediaOffline'));
+      if (!isOnline) throw new Error(t('mediaUnavailable'));
       if (!accessToken) throw new Error(t('mediaUnavailable'));
       const downloaded = await cacheMedia(key, item.url, `${item.id}.${item.type === 'video' ? 'mp4' : 'jpg'}`);
       if (item.type === 'video' && item.thumbnailUrl) {

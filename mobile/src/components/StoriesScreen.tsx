@@ -387,11 +387,11 @@ function StoryUnavailable({
       ) : null}
       <View
         accessible
-        accessibilityLabel="Média disponible avec une connexion"
+        accessibilityLabel="Média non disponible"
         style={{ alignItems: 'center', justifyContent: 'center', gap: spacing.sm }}
       >
         <AppIcon name="download" size={30} color="#AAB8AF" />
-        <Text style={{ color: '#D5DED7', fontSize: typography.secondary }}>Disponible avec une connexion</Text>
+        <Text style={{ color: '#D5DED7', fontSize: typography.secondary }}>Média non disponible</Text>
       </View>
       {onRetry ? (
         <Pressable
@@ -1546,12 +1546,6 @@ function StoryViewer({
                 {activeStory.caption}
               </Text>
             ) : null}
-            <Text
-              accessibilityRole="text"
-              style={{ color: '#D5DED7', textAlign: 'center', paddingHorizontal: spacing.lg, paddingVertical: spacing.md, backgroundColor: '#00000055' }}
-            >
-              Les réponses et réactions seront disponibles avec une connexion.
-            </Text>
           </View>
         )}
       </View>
@@ -1567,13 +1561,11 @@ export function StoriesScreen() {
   const accessToken = useAuthStore((state) => state.accessToken);
   const user = useAuthStore((state) => state.user);
   const isOnline = useSyncStore((state) => state.isOnline);
-  const isSyncing = useSyncStore((state) => state.isSyncing);
   const [feed, setFeed] = useState<StoryFeed>({ myStories: [], recent: [], viewed: [] });
   const [lastStorySyncAt, setLastStorySyncAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState('');
-  const [syncUnavailable, setSyncUnavailable] = useState(false);
   const [composerVisible, setComposerVisible] = useState(false);
   const [textMode, setTextMode] = useState(false);
   const [text, setText] = useState('');
@@ -1682,12 +1674,10 @@ export function StoriesScreen() {
         const previousSyncAt = await getLastStorySyncAt();
         await refreshStoriesNow(diagnosticAction);
         const currentSyncAt = await getLastStorySyncAt();
-        setSyncUnavailable(previousSyncAt === currentSyncAt);
         if (previousSyncAt !== currentSyncAt && currentSyncAt) {
           AccessibilityInfo.announceForAccessibility('Statuts mis à jour');
         }
       } catch (error) {
-        setSyncUnavailable(true);
         if (__DEV__) {
           console.warn('[stories-sync] Refresh failed; keeping the local feed.', {
             message: error instanceof Error ? error.message : String(error),
@@ -1884,7 +1874,6 @@ export function StoriesScreen() {
   const publish = async () => {
     if (!accessToken || !user?.id) return;
     if (textMode && isOnline === false) {
-      setSubmitError('La publication d’une story nécessite une connexion Internet.');
       return;
     }
     const action = beginClientAction('story-publish');
@@ -2054,7 +2043,7 @@ export function StoriesScreen() {
       }
       if (queuedMedia) wakeSync();
       setToast(queuedMedia
-        ? isOnline === false ? 'Story en attente de connexion' : 'Envoi de la story…'
+        ? 'Story en attente'
         : 'Story publiée');
       setTimeout(() => setToast(''), 2400);
       logClientAction(action, 'success-toast-shown');
@@ -2064,7 +2053,6 @@ export function StoriesScreen() {
           await saveStorySnapshot(snapshot, story.userId);
           await readLocalFeed();
           setLastStorySyncAt(snapshot.serverTime);
-          setSyncUnavailable(false);
           setLoadError('');
           void prefetchUnseenStories().catch((error: unknown) => {
             console.warn('Le préchargement des stories a échoué.', error);
@@ -2144,15 +2132,11 @@ export function StoriesScreen() {
   };
 
   const showViews = async (story: Story) => {
-    if (!accessToken) return;
+    if (!accessToken || isOnline === false) return;
     setStoryForViews(story);
     setViewsError('');
     setViewers([]);
     setViewsVisible(true);
-    if (isOnline === false) {
-      setViewsError('Les détails des vues nécessitent une connexion.');
-      return;
-    }
     try {
       const result = await storyApi.listViews(story.id, accessToken);
       setViewers(result.viewers);
@@ -2220,7 +2204,7 @@ export function StoriesScreen() {
         await removeCachedMedia([`story:${story.id}`, story.id, `story-thumb:${story.id}`]);
       }
       if (isOnline === false) {
-        setToast('Suppression en attente de connexion');
+        setToast('Suppression en attente');
         setTimeout(() => setToast(''), 2400);
       } else {
         await refresh().catch((error: unknown) => console.warn('La story est supprimée, mais le fil n’a pas pu être actualisé.', error));
@@ -2307,29 +2291,6 @@ export function StoriesScreen() {
         rightAction={{ label: 'Confidentialité des stories', icon: 'more', onPress: () => void openPrivacy() }}
       />
       <View style={{ flex: 1, width: contentWidth, alignSelf: 'center' }}>
-        {isOnline === false || isSyncing ? (
-          <Animated.View
-            accessibilityRole="text"
-            accessibilityLiveRegion="polite"
-            entering={FadeInDown.duration(180)}
-            style={{
-              marginHorizontal: spacing.lg,
-              marginTop: spacing.sm,
-              paddingHorizontal: spacing.md,
-              paddingVertical: spacing.sm,
-              borderRadius: radii.md,
-              backgroundColor: colors.raised,
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: spacing.sm,
-            }}
-          >
-            {isSyncing ? <ActivityIndicator size="small" color={colors.primary} /> : <AppIcon name="warning" size={16} color={colors.mutedText} />}
-            <Text style={{ color: colors.mutedText, fontSize: typography.caption }}>
-              {isSyncing ? 'Mise à jour…' : 'Hors connexion'}
-            </Text>
-          </Animated.View>
-        ) : null}
         {loading ? (
           <View style={{ padding: spacing.lg, gap: spacing.md }}>
             {Array.from({ length: 4 }, (_, index) => <Skeleton key={index} height={72} />)}
@@ -2337,11 +2298,9 @@ export function StoriesScreen() {
         ) : loadError && !feed.myStories.length && !feed.recent.length && !feed.viewed.length ? (
           <View style={{ flex: 1, justifyContent: 'center' }}>
             <EmptyState
-              title={isOnline === false ? 'Aucune story hors ligne' : 'Stories indisponibles'}
-              description={isOnline === false
-                ? 'Les stories apparaîtront ici après leur premier chargement avec une connexion.'
-                : loadError}
-              icon={isOnline === false ? 'sparkles' : 'warning'}
+              title="Stories indisponibles"
+              description={loadError}
+              icon="warning"
             />
             <View style={{ padding: spacing.lg }}><Button label="Réessayer" onPress={() => void refresh()} loading={refreshing} /></View>
           </View>
@@ -2385,11 +2344,6 @@ export function StoriesScreen() {
                 </View>
               </Pressable>
             </View>
-            {isOnline === false ? (
-              <Text style={{ paddingHorizontal: spacing.lg, color: colors.mutedText, fontSize: typography.caption }}>
-                Les médias publiés hors ligne seront envoyés dès le retour de la connexion.
-              </Text>
-            ) : null}
             {feed.myStories.length > 0 ? (
               <Pressable accessibilityRole="button" accessibilityLabel={`Voir ma story, ${feed.myStories.length} stories`} onPress={() => mineGroup && openViewer(mineGroup)} style={({ pressed }) => ({ minHeight: 68, flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.lg, gap: spacing.md, opacity: pressed ? 0.8 : 1 })}>
                 <StoryRing count={feed.myStories.length} seen>
@@ -2408,7 +2362,7 @@ export function StoriesScreen() {
                   {story.uploadState === 'failed'
                     ? 'Échec de l’envoi'
                     : story.uploadState === 'queued'
-                      ? 'En attente de connexion'
+                      ? 'En attente'
                       : `Envoi de la story… ${story.uploadProgress ?? 0}%`}
                 </Text>
                 {story.uploadState !== 'failed' ? (
@@ -2454,10 +2408,8 @@ export function StoriesScreen() {
             {!feed.myStories.length && !feed.recent.length && !feed.viewed.length ? (
               <View style={{ minHeight: 360 }}>
                 <EmptyState
-                  title={isOnline === false ? 'Aucune story hors ligne' : 'Aucune story pour le moment'}
-                  description={isOnline === false
-                    ? 'Connecte-toi une première fois pour enregistrer les stories sur cet appareil.'
-                    : 'Partage une photo, une courte vidéo ou un message décoré. Les stories disparaissent après 24 heures.'}
+                  title="Aucune story pour le moment"
+                  description="Partage une photo, une courte vidéo ou un message décoré. Les stories disparaissent après 24 heures."
                   icon="sparkles"
                 />
                 <View style={{ paddingHorizontal: spacing.lg }}><Button label="Créer ma première story" disabled={isOnline === false} onPress={() => setComposerVisible(true)} /></View>
@@ -2467,9 +2419,7 @@ export function StoriesScreen() {
               accessibilityRole="text"
               style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.xl, paddingBottom: spacing.md, color: colors.mutedText, fontSize: typography.caption, textAlign: 'center' }}
             >
-              {syncUnavailable
-                ? `Mise à jour différée · ${storyLastUpdatedLabel(lastStorySyncAt)}`
-                : storyLastUpdatedLabel(lastStorySyncAt)}
+              {storyLastUpdatedLabel(lastStorySyncAt)}
             </Text>
           </ScrollView>
         )}

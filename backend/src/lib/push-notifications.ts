@@ -1,11 +1,15 @@
 import type { WorkerBindings } from '../env';
 import { createDeliveryReceiptToken } from './delivery-receipt-token';
 
-type PushBindings = Pick<WorkerBindings, 'DB' | 'EXPO_ACCESS_TOKEN' | 'DELIVERY_RECEIPT_SECRET'>;
+type PushBindings = Pick<
+  WorkerBindings,
+  'DB' | 'EXPO_ACCESS_TOKEN' | 'DELIVERY_RECEIPT_SECRET' | 'PUSH_DELIVERIES'
+>;
 
 type PushRecipient = {
   user_id: string;
   token: string;
+  installation_id: string | null;
   platform: 'android' | 'ios' | 'unknown';
   title: string;
   conversation_type: 'direct' | 'group';
@@ -16,7 +20,6 @@ type PushRecipient = {
   show_preview: number;
   sound: number;
   vibration: number;
-  muted: number;
   unread_count: number;
 };
 
@@ -93,6 +96,84 @@ type ExpoPushMessage = {
   [key: string]: unknown;
 };
 
+type MessagePushBatchResult = {
+  tickets: ExpoTicket[];
+  failure: 'definite' | 'ambiguous' | null;
+};
+
+async function sendMessagePushBatch(
+  env: PushBindings,
+  messages: ExpoPushMessage[],
+): Promise<MessagePushBatchResult> {
+  const headers = new Headers({ 'Content-Type': 'application/json', Accept: 'application/json' });
+  if (env.EXPO_ACCESS_TOKEN) headers.set('Authorization', `Bearer ${env.EXPO_ACCESS_TOKEN}`);
+  let response: Response;
+  try {
+    response = await fetch('https://exp.host/--/api/v2/push/send', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(messages),
+    });
+  } catch (error) {
+    console.error('Expo message push request has an ambiguous result.', error);
+    return { tickets: [], failure: 'ambiguous' };
+  }
+  if (!response.ok) {
+    let errors: string[] = ['UnknownError'];
+    try {
+      errors = getExpoRequestErrorCodes(await response.json());
+    } catch (error) {
+      console.error('Expo message push error response could not be parsed.', error);
+    }
+    if (errors.length === 1 && errors[0] === 'PUSH_TOO_MANY_EXPERIENCE_IDS' && messages.length > 1) {
+      const midpoint = Math.floor(messages.length / 2);
+      const [firstHalf, secondHalf] = await Promise.all([
+        sendMessagePushBatch(env, messages.slice(0, midpoint)),
+        sendMessagePushBatch(env, messages.slice(midpoint)),
+      ]);
+      return {
+        tickets: [...firstHalf.tickets, ...secondHalf.tickets],
+        failure: firstHalf.failure ?? secondHalf.failure,
+      };
+    }
+    console.error('Expo message push request failed.', { status: response.status, errors });
+    return {
+      tickets: [],
+      failure: response.status >= 500 ? 'ambiguous' : 'definite',
+    };
+  }
+  try {
+    return { tickets: parseTickets(await response.json()), failure: null };
+  } catch (error) {
+    console.error('Expo message push response could not be parsed.', error);
+    return { tickets: [], failure: 'ambiguous' };
+  }
+}
+
+async function fingerprint(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].slice(0, 8).map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function registryRequest(
+  env: PushBindings,
+  userId: string,
+  path: string,
+  body: { messageId: string; installationId: string },
+  retryable?: boolean,
+): Promise<Response> {
+  const namespace = env.PUSH_DELIVERIES;
+  if (!namespace) throw new Error('PUSH_DELIVERIES is not configured for message notifications.');
+  const registry = namespace.get(namespace.idFromName(userId));
+  const url = new URL(path, 'https://push-delivery-registry');
+  if (retryable !== undefined) url.searchParams.set('retryable', String(retryable));
+  return registry.fetch(new Request(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }));
+}
+
 async function sendExpoPushBatch(
   env: PushBindings,
   notificationType: string,
@@ -100,11 +181,17 @@ async function sendExpoPushBatch(
 ): Promise<ExpoTicket[]> {
   const headers = new Headers({ 'Content-Type': 'application/json', Accept: 'application/json' });
   if (env.EXPO_ACCESS_TOKEN) headers.set('Authorization', `Bearer ${env.EXPO_ACCESS_TOKEN}`);
-  const response = await fetch('https://exp.host/--/api/v2/push/send', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(messages),
-  });
+  let response: Response;
+  try {
+    response = await fetch('https://exp.host/--/api/v2/push/send', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(messages),
+    });
+  } catch (error) {
+    console.error(`Expo ${notificationType} push request could not be sent.`, error);
+    return [];
+  }
   if (!response.ok) {
     const payload: unknown = await response.json();
     const errors = getExpoRequestErrorCodes(payload);
@@ -141,11 +228,17 @@ async function sendReceipts(env: PushBindings, receipts: Map<string, string>): P
     const receiptErrors = new Map<string, number>();
     const headers = new Headers({ 'Content-Type': 'application/json', Accept: 'application/json' });
     if (env.EXPO_ACCESS_TOKEN) headers.set('Authorization', `Bearer ${env.EXPO_ACCESS_TOKEN}`);
-    const response = await fetch('https://exp.host/--/api/v2/push/getReceipts', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ ids: receiptIds.slice(index, index + 1000) }),
-    });
+    let response: Response;
+    try {
+      response = await fetch('https://exp.host/--/api/v2/push/getReceipts', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ids: receiptIds.slice(index, index + 1000) }),
+      });
+    } catch (error) {
+      console.error('Expo receipt push request could not be sent.', error);
+      continue;
+    }
     if (!response.ok) {
       const payload: unknown = await response.json();
       console.error('Expo receipt push request failed.', {
@@ -182,8 +275,10 @@ export async function sendMessagePushNotifications(
     text: string;
     recipientIds: string[];
   },
-): Promise<boolean> {
-  if (!input.recipientIds.length) return true;
+): Promise<{ acceptedRecipientIds: string[]; failedRecipientIds: string[] }> {
+  if (!input.recipientIds.length) {
+    return { acceptedRecipientIds: [], failedRecipientIds: [] };
+  }
   const receiptSecret = env.DELIVERY_RECEIPT_SECRET;
   if (!receiptSecret) {
     throw new Error('DELIVERY_RECEIPT_SECRET is not configured for message delivery pushes.');
@@ -193,6 +288,7 @@ export async function sendMessagePushNotifications(
     `SELECT
        recipient.user_id,
        token.token,
+       token.installation_id,
        token.platform,
        CASE WHEN conversation.type = 'group' THEN conversation.title ELSE sender.display_name END AS title,
        conversation.type AS conversation_type,
@@ -203,16 +299,6 @@ export async function sendMessagePushNotifications(
        token.show_preview,
        token.sound,
        token.vibration,
-       CASE WHEN recipient.muted_at IS NOT NULL
-          OR recipient.muted_until = 0
-          OR (recipient.muted_until IS NOT NULL AND recipient.muted_until > unixepoch())
-          OR EXISTS (
-            SELECT 1 FROM mutes AS active_mute
-            WHERE active_mute.conversation_id = recipient.conversation_id
-              AND active_mute.user_id = recipient.user_id
-              AND (active_mute.muted_until IS NULL OR active_mute.muted_until > unixepoch())
-          )
-         THEN 1 ELSE 0 END AS muted,
        (
          SELECT COUNT(*)
          FROM messages AS unread
@@ -237,13 +323,19 @@ export async function sendMessagePushNotifications(
        AND recipient.user_id != ?
        AND recipient.user_id IN (${placeholders})
        AND NOT (
-         conversation.type = 'direct'
-         AND sender.role != 'admin'
-         AND EXISTS (
+         EXISTS (
            SELECT 1 FROM blocks AS block
-           WHERE (block.blocker_id = recipient.user_id AND block.blocked_id = ?)
-              OR (block.blocker_id = ? AND block.blocked_id = recipient.user_id)
+           WHERE (block.blocker_id = recipient.user_id AND block.blocked_id = sender.id)
+              OR (block.blocker_id = sender.id AND block.blocked_id = recipient.user_id)
          )
+       )
+       AND recipient.muted_at IS NULL
+       AND (recipient.muted_until IS NULL OR recipient.muted_until != 0 AND recipient.muted_until <= unixepoch())
+       AND NOT EXISTS (
+         SELECT 1 FROM mutes AS active_mute
+         WHERE active_mute.conversation_id = recipient.conversation_id
+           AND active_mute.user_id = recipient.user_id
+           AND (active_mute.muted_until IS NULL OR active_mute.muted_until > unixepoch())
        )
        `,
   ).bind(
@@ -251,23 +343,19 @@ export async function sendMessagePushNotifications(
     input.conversationId,
     input.senderId,
     ...input.recipientIds,
-    input.senderId,
-    input.senderId,
   ).all<PushRecipient>();
   if (!query.success) throw new Error('D1 could not find push recipients.');
-  if (!query.results.length) return true;
+  const retryableFailures = new Set<string>();
 
   const receipts = new Map<string, string>();
   const ticketErrors = new Map<string, number>();
-  let retryNeeded = false;
   const platformGroups = (['android', 'ios', 'unknown'] as const)
     .map((platform) => query.results.filter((recipient) => recipient.platform === platform));
   for (const platformRecipients of platformGroups) {
     for (let index = 0; index < platformRecipients.length; index += 100) {
       const recipients = platformRecipients.slice(index, index + 100);
-      const messages = await Promise.all(recipients.map(async (recipient) => {
+      const prepared = await Promise.all(recipients.map(async (recipient) => {
         const language = getPushLanguage(recipient.language);
-        const muted = recipient.muted === 1;
         const preview = getPreview(input.type, input.text, Boolean(recipient.show_preview), language);
         const title = recipient.title || recipient.sender_name;
         const body = recipient.conversation_type === 'group'
@@ -286,9 +374,8 @@ export async function sendMessagePushNotifications(
           title,
           body,
           showPreview: Boolean(recipient.show_preview),
-          soundEnabled: Boolean(recipient.sound) && !muted,
-          vibrationEnabled: Boolean(recipient.vibration) && !muted,
-          muted,
+          soundEnabled: Boolean(recipient.sound),
+          vibrationEnabled: Boolean(recipient.vibration),
         };
         const { token } = await createDeliveryReceiptToken(receiptSecret, {
           conversationId: input.conversationId,
@@ -298,53 +385,153 @@ export async function sendMessagePushNotifications(
         });
         data.deliveryReceiptToken = token;
 
-        if (recipient.platform === 'android') {
-          return {
-            to: recipient.token,
-            priority: 'high',
-            collapseId: input.conversationId,
-            data,
-          };
-        }
-
-        return {
+        const message: ExpoPushMessage = {
           to: recipient.token,
           title,
           body,
-          sound: recipient.sound && !muted ? 'default' : null,
+          sound: recipient.sound ? 'default' : null,
           badge: recipient.unread_count,
-          priority: muted ? 'normal' : 'high',
-          interruptionLevel: muted ? 'passive' : 'active',
+          priority: 'high',
+          interruptionLevel: 'active',
           mutableContent: recipient.platform === 'ios',
-          collapseId: input.conversationId,
+          collapseId: input.messageId,
           threadId: input.conversationId,
           data,
         };
+        if (recipient.platform !== 'ios') {
+          message.tag = input.messageId;
+        }
+        if (recipient.platform === 'android') {
+          message.channelId = 'messages';
+        }
+        return { recipient, message };
       }));
-      const tickets = await sendExpoPushBatch(env, 'message', messages);
-      if (tickets.length !== recipients.length) retryNeeded = true;
-      console.info('message_push_submitted', {
-        platform: recipients[0]?.platform ?? 'unknown',
-        recipientCount: recipients.length,
-        acceptedCount: tickets.filter((ticket) => ticket.status === 'ok').length,
-      });
-      for (const [ticketIndex, ticket] of tickets.entries()) {
-        const token = recipients[ticketIndex]?.token;
-        if (!token) continue;
+
+      const claimed = await Promise.all(prepared.map(async ({ recipient, message }) => {
+        const installationId = recipient.installation_id
+          ?? `legacy-${await fingerprint(recipient.token)}`;
+        const requestBody = { messageId: input.messageId, installationId };
+        const response = await registryRequest(env, recipient.user_id, '/claim', requestBody);
+        if (!response.ok) {
+          console.error('Push registry claim failed.', {
+            messageId: input.messageId,
+            installationId,
+            status: response.status,
+          });
+          return null;
+        }
+        const result: unknown = await response.json();
+        if (typeof result !== 'object' || result === null || !('claimed' in result)
+          || typeof result.claimed !== 'boolean') {
+          throw new Error('Push registry returned an invalid claim response.');
+        }
+        if (!result.claimed) return null;
+        const attempt = 'attempt' in result && typeof result.attempt === 'number' ? result.attempt : 1;
+        console.info('message_push_attempt', {
+          messageId: input.messageId,
+          tokenFingerprint: await fingerprint(recipient.token),
+          callerPath: 'ConversationHub.delivery_alarm',
+          attempt,
+          result: 'sending',
+        });
+        return { recipient, message, installationId, attempt };
+      }));
+      const active = claimed.filter((item): item is NonNullable<typeof item> => item !== null);
+      if (!active.length) continue;
+
+      const batch = await sendMessagePushBatch(env, active.map(({ message }) => message));
+      for (const [ticketIndex, ticket] of batch.tickets.entries()) {
+        const entry = active[ticketIndex];
+        if (!entry) continue;
         recordTicketError(ticketErrors, ticket);
         if (ticket.status === 'error' && ticket.details?.error === 'DeviceNotRegistered') {
-          await deleteInvalidToken(env, token);
-        } else if (ticket.status !== 'ok') {
-          retryNeeded = true;
-        } else if (ticket.status === 'ok' && ticket.id) {
-          receipts.set(ticket.id, token);
+          await deleteInvalidToken(env, entry.recipient.token);
+          await registryRequest(env, entry.recipient.user_id, '/failed', {
+            messageId: input.messageId,
+            installationId: entry.installationId,
+          });
+          console.info('message_push_attempt', {
+            messageId: input.messageId,
+            tokenFingerprint: await fingerprint(entry.recipient.token),
+            callerPath: 'ConversationHub.delivery_alarm',
+            attempt: entry.attempt,
+            result: 'device_not_registered',
+          });
+        } else if (ticket.status === 'error') {
+          const canRetry = entry.attempt < 6;
+          await registryRequest(env, entry.recipient.user_id, '/failed', {
+            messageId: input.messageId,
+            installationId: entry.installationId,
+          }, canRetry);
+          if (canRetry) retryableFailures.add(entry.recipient.user_id);
+          console.info('message_push_attempt', {
+            messageId: input.messageId,
+            tokenFingerprint: await fingerprint(entry.recipient.token),
+            callerPath: 'ConversationHub.delivery_alarm',
+            attempt: entry.attempt,
+            result: ticket.details?.error ?? 'provider_rejected',
+          });
+        } else {
+          if (ticket.status !== 'ok') continue;
+          if (ticket.id) receipts.set(ticket.id, entry.recipient.token);
+          const updated = await registryRequest(env, entry.recipient.user_id, '/sent', {
+            messageId: input.messageId,
+            installationId: entry.installationId,
+          });
+          if (!updated.ok) {
+            console.error('Push registry could not record provider acceptance.', {
+              messageId: input.messageId,
+              installationId: entry.installationId,
+              status: updated.status,
+            });
+          }
+          console.info('message_push_attempt', {
+            messageId: input.messageId,
+            tokenFingerprint: await fingerprint(entry.recipient.token),
+            callerPath: 'ConversationHub.delivery_alarm',
+            attempt: entry.attempt,
+            result: 'accepted',
+          });
+        }
+      }
+      if (batch.failure === 'definite') {
+        for (const entry of active.slice(batch.tickets.length)) {
+          const canRetry = entry.attempt < 6;
+          await registryRequest(env, entry.recipient.user_id, '/failed', {
+            messageId: input.messageId,
+            installationId: entry.installationId,
+          }, canRetry);
+          if (canRetry) retryableFailures.add(entry.recipient.user_id);
+          console.info('message_push_attempt', {
+            messageId: input.messageId,
+            tokenFingerprint: await fingerprint(entry.recipient.token),
+            callerPath: 'ConversationHub.delivery_alarm',
+            attempt: entry.attempt,
+            result: 'provider_rejected_request',
+          });
+        }
+      }
+      for (const entry of active.slice(batch.tickets.length)) {
+        if (batch.failure !== 'definite') {
+          console.info('message_push_attempt', {
+            messageId: input.messageId,
+            tokenFingerprint: await fingerprint(entry.recipient.token),
+            callerPath: 'ConversationHub.delivery_alarm',
+            attempt: entry.attempt,
+            result: 'ambiguous_no_retry',
+          });
         }
       }
     }
   }
   logPushErrors('message ticket', ticketErrors);
   await sendReceipts(env, receipts);
-  return !retryNeeded;
+  const failedRecipientIds = input.recipientIds.filter((userId) => retryableFailures.has(userId));
+  const acceptedRecipientIds = input.recipientIds.filter((userId) => !retryableFailures.has(userId));
+  return {
+    acceptedRecipientIds,
+    failedRecipientIds,
+  };
 }
 
 export async function sendGroupAvatarPushNotifications(

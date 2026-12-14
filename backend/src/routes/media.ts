@@ -444,8 +444,25 @@ mediaRoutes.get('/:mediaId', async (context) => {
 export async function purgeOrphanedMedia(env: WorkerBindings): Promise<void> {
   while (true) {
     const queued = await env.DB.prepare(
-      `SELECT id, media_key, thumb_key FROM media_cleanup ORDER BY id LIMIT 500`,
-    ).all<{ id: number; media_key: string; thumb_key: string | null }>();
+      `SELECT cleanup.id, cleanup.media_id, cleanup.media_key, cleanup.thumb_key
+       FROM media_cleanup AS cleanup
+       WHERE NOT EXISTS (
+         SELECT 1
+         FROM reports AS report,
+              json_each(report.evidence_messages) AS message,
+              json_each(message.value, '$.media') AS evidence
+         WHERE report.status != 'treated'
+           AND (
+             json_extract(evidence.value, '$.id') = cleanup.media_id
+             OR
+             json_extract(evidence.value, '$.mediaKey') = cleanup.media_key
+             OR json_extract(evidence.value, '$.thumbnailKey') = cleanup.media_key
+             OR json_extract(evidence.value, '$.mediaKey') = cleanup.thumb_key
+             OR json_extract(evidence.value, '$.thumbnailKey') = cleanup.thumb_key
+           )
+       )
+       ORDER BY cleanup.id LIMIT 500`,
+    ).all<{ id: number; media_id: string | null; media_key: string; thumb_key: string | null }>();
     if (!queued.success) throw new Error('Impossible de charger les fichiers média à nettoyer.');
     if (queued.results.length === 0) break;
     const keys = queued.results.flatMap((row) => [row.media_key, ...(row.thumb_key ? [row.thumb_key] : [])]);

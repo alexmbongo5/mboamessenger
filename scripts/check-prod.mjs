@@ -61,6 +61,7 @@ function checkWranglerConfig() {
     ['R2 binding', /binding\s*=\s*"STATUS_MEDIA"/],
     ['R2 bucket', /bucket_name\s*=\s*"mboa-status-media"/],
     ['Durable Object binding', /name\s*=\s*"CONVERSATIONS"[\s\S]*?class_name\s*=\s*"ConversationHub"/],
+    ['Push delivery registry binding', /name\s*=\s*"PUSH_DELIVERIES"[\s\S]*?class_name\s*=\s*"PushDeliveryRegistry"/],
     ['Version metadata binding', /version_metadata\s*=\s*\{\s*binding\s*=\s*"CF_VERSION_METADATA"\s*\}/],
   ];
   for (const [label, pattern] of checks) {
@@ -201,7 +202,8 @@ try {
     data?.schema_version?.status === 'ok' &&
     data?.d1?.status === 'ok' &&
     data?.bindings?.r2 === true &&
-    data?.bindings?.durable_objects === true;
+    data?.bindings?.durable_objects === true &&
+    data?.bindings?.push_delivery_registry === true;
   report(
     healthy,
     'Route santé Worker',

@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Image } from 'react-native';
-import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
+import Animated, { FadeIn } from 'react-native-reanimated';
 import { TERMS_VERSION } from '../src/config/legal';
 import { readLegalAcceptance } from '../src/legal/termsAcceptance';
 import { useAuthStore } from '../src/store/auth';
@@ -57,7 +57,6 @@ export default function IndexRoute() {
   return (
     <Animated.View
       entering={FadeIn.duration(250)}
-      exiting={FadeOut.duration(250)}
       style={{
         flex: 1,
         alignItems: 'center',

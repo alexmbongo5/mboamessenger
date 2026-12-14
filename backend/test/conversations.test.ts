@@ -157,6 +157,8 @@ function makeMessageDb(
 ) {
   const statements: string[] = [];
   const events: unknown[] = [];
+  const queuedPushes: unknown[] = [];
+  let messageAlreadyPersisted = false;
   const message = {
     id: 'message-saved',
     conversation_id: 'conversation-123',
@@ -202,7 +204,7 @@ function makeMessageDb(
           )
             ? { allowed: 1 }
             : sql.trimStart().startsWith('SELECT id FROM messages')
-              ? null
+             ? messageAlreadyPersisted ? { id: 'message-saved' } : null
             : sql.includes('SELECT archived, pinned, pinned_at, muted_until, deleted_at')
               ? {
                   archived: 0,
@@ -234,7 +236,12 @@ function makeMessageDb(
         }),
       };
     },
-    batch: async (prepared: unknown[]) => prepared.map(() => makeResult()),
+    batch: async (prepared: unknown[]) => {
+      const results = prepared.map((_, index) =>
+        makeResult(index === 0 && messageAlreadyPersisted ? 0 : 1));
+      messageAlreadyPersisted = true;
+      return results;
+    },
   };
   const namespace = {
     idFromName: (name: string) => name,
@@ -245,6 +252,7 @@ function makeMessageDb(
           return Response.json({ sequence: 2 });
         }
         if (request.url.endsWith('/queue-delivery-push')) {
+          queuedPushes.push(body);
           return new Response(null, { status: 202 });
         }
         events.push(body);
@@ -259,6 +267,7 @@ function makeMessageDb(
     namespace: namespace as unknown as DurableObjectNamespace,
     statements,
     events,
+    queuedPushes,
   };
 }
 
@@ -562,6 +571,56 @@ describe('conversation WebSocket authorization', () => {
     expect(statements).toContain(
       "DELETE FROM realtime_cache WHERE cache_key LIKE 'block:%' OR cache_key = 'conversation-blocks'",
     );
+  });
+
+  it('queues delivery pushes without enumerating recipients in the message path', async () => {
+    const operations: Array<{ statement: string; bindings: Array<string | number> }> = [];
+    const sql = {
+      exec: (statement: string, ...bindings: Array<string | number>) => {
+        operations.push({ statement, bindings });
+        if (statement.includes('SELECT cache_json, expires_at FROM realtime_cache')) {
+          return {
+            toArray: () => [{
+              cache_json: JSON.stringify(['sender-123', 'recipient-1', 'recipient-2']),
+              expires_at: Date.now() + 60_000,
+            }],
+          };
+        }
+        return { toArray: () => [] };
+      },
+    };
+    const hub = new ConversationHub(makeDurableObjectState({
+      storage: {
+        sql,
+        setAlarm: async () => {},
+      },
+      waitUntil: () => {},
+    }), {
+      DB: {} as D1Database,
+      JWT_SECRET: jwtSecret,
+    });
+
+    const response = await hub.fetch(new Request(
+      'https://conversation-hub/api/conversations/conversation-123/queue-delivery-push',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversationId: 'conversation-123',
+          messageId: 'message-123',
+          senderId: 'sender-123',
+          sequence: 1,
+          type: 'text',
+          text: 'Bonjour',
+        }),
+      },
+    ));
+
+    expect(response.status).toBe(202);
+    expect(operations.some(({ statement }) =>
+      statement.includes('INSERT OR IGNORE INTO pending_delivery_pushes'))).toBe(true);
+    expect(operations.some(({ statement }) =>
+      statement.includes('INSERT OR IGNORE INTO pending_delivery_push_recipients'))).toBe(false);
   });
 
   it('caches block checks between events and refreshes them after block invalidation', async () => {
@@ -1229,6 +1288,34 @@ describe('conversation WebSocket authorization', () => {
           text: 'Bonjour',
         }),
       }]);
+    });
+
+    it('does not enqueue another push when an idempotent HTTP send is replayed', async () => {
+      const { db, namespace, queuedPushes } = makeMessageDb();
+      const token = await createAccessToken('member-123', jwtSecret);
+      const clientMessageId = '02ec7482-cc15-4ace-85c2-6bb18c130c01';
+      const pending: Promise<unknown>[] = [];
+      const executionContext = {
+        waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+      } as unknown as ExecutionContext;
+      const request = () => app.request(
+        '/api/conversations/conversation-123/messages',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ clientMessageId, text: 'Bonjour' }),
+        },
+        { DB: db, JWT_SECRET: jwtSecret, CONVERSATIONS: namespace },
+        executionContext,
+      );
+
+      expect((await request()).status).toBe(201);
+      expect((await request()).status).toBe(201);
+      await Promise.all(pending);
+      expect(queuedPushes).toHaveLength(1);
     });
 
     it('restores a deleted participant when a new message arrives without clearing their history threshold', async () => {

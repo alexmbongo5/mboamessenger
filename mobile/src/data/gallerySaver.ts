@@ -52,7 +52,7 @@ async function saveNewMedia(
       localUri = cached?.uri;
 
       if (!localUri) {
-        if (!online) throw new Error('Media is not cached and the device is offline.');
+        if (!online) throw new Error('Media is not cached on this device.');
         if (!accessToken) throw new Error('Sign in to download this media.');
         if (media.size && Paths.availableDiskSpace < media.size) {
           throw new Error('There is not enough free storage to download this media.');

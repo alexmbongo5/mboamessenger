@@ -38,7 +38,10 @@
   },
   "states": {
     "loading": "Chargement…",
-    "offline": "Tu es hors ligne."
+    "offline": "Hors connexion"
+  },
+  "accountDeletion": {
+    "success": "Votre compte a été supprimé avec succès"
   },
   "messageStatus": {
     "sending": "En attente",

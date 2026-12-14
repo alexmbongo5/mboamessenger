@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Image } from 'expo-image';
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { reportUnexpectedClientError } from '../api/client';
+import { isSessionTerminated } from '../store/sessionLifecycle';
 
 type Props = {
   children: ReactNode;
@@ -25,6 +26,7 @@ export class SharedVideoErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
+    if (isSessionTerminated()) return;
     reportUnexpectedClientError(error, 'shared-video-error-boundary', {
       componentStack: info.componentStack,
     });
@@ -45,6 +47,7 @@ export class SharedVideoErrorBoundary extends Component<Props, State> {
   };
 
   render(): ReactNode {
+    if (isSessionTerminated()) return null;
     if (!this.state.error) return this.props.children;
     const { aspectRatio, contentFit, posterUri, style } = this.props;
 

@@ -10,13 +10,26 @@ type EmailMessage =
   | { kind: 'verification'; to: string; code: string; language: SupportedLanguage }
   | { kind: 'password-reset'; to: string; code: string; language: SupportedLanguage }
   | { kind: 'password-changed'; to: string; changedAt: Date; language: SupportedLanguage }
-  | { kind: 'email-changed'; to: string; language: SupportedLanguage };
+  | { kind: 'email-changed'; to: string; language: SupportedLanguage }
+  | {
+      kind: 'report';
+      to: string;
+      reportId: string;
+      reporterUsername: string;
+      targetUsername: string;
+      reason: string;
+      createdAt: string;
+      commentSummary: string;
+      actionUrl: string;
+      language: SupportedLanguage;
+    };
 
 type EmailContent = {
   subject: string;
   heading: string;
   paragraphs: string[];
   code?: string;
+  actionUrl?: string;
 };
 
 const RESEND_URL = 'https://api.resend.com/emails';
@@ -42,6 +55,23 @@ function formatChangedAt(date: Date, language: SupportedLanguage): string {
 }
 
 function createContent(message: EmailMessage): EmailContent {
+  if (message.kind === 'report') {
+    const reportNumber = message.reportId.slice(0, 8).toUpperCase();
+    return {
+      subject: `Nouveau signalement ${reportNumber} · Mboa Messenger`,
+      heading: 'Nouveau signalement',
+      paragraphs: [
+        `Signalement : ${reportNumber}`,
+        `Motif : ${message.reason}`,
+        `Signalant : @${message.reporterUsername}`,
+        `Compte signalé : @${message.targetUsername}`,
+        `Date (UTC) : ${message.createdAt}`,
+        `Résumé du commentaire : ${message.commentSummary || 'Aucun commentaire'}`,
+      ],
+      actionUrl: message.actionUrl,
+    };
+  }
+
   if (message.kind === 'verification') {
     return message.language === 'fr'
       ? {
@@ -133,7 +163,10 @@ function renderHtml(content: EmailContent, language: SupportedLanguage): string 
   const paragraphs = content.paragraphs
     .map((paragraph) => `<p style="margin:16px 0;color:#43534B;line-height:1.6">${escapeHtml(paragraph)}</p>`)
     .join('');
-  return `<!doctype html><html lang="${language}"><body style="margin:0;padding:24px;background:#F5F7F5;font-family:Arial,sans-serif"><main style="max-width:520px;margin:0 auto;padding:32px;border-top:4px solid #D6A84F;border-radius:16px;background:#FFFFFF"><div style="margin-bottom:20px;color:${FOREST_GREEN};font-size:20px;font-weight:700">mboa Messenger</div><h1 style="margin:0;color:${FOREST_GREEN};font-size:24px">${escapeHtml(content.heading)}</h1>${code}<div style="height:3px;background:#D6A84F"></div>${paragraphs}</main></body></html>`;
+  const action = content.actionUrl
+    ? `<p><a href="${escapeHtml(content.actionUrl)}" style="color:${FOREST_GREEN};font-weight:700">Consulter le signalement</a></p>`
+    : '';
+  return `<!doctype html><html lang="${language}"><body style="margin:0;padding:24px;background:#F5F7F5;font-family:Arial,sans-serif"><main style="max-width:520px;margin:0 auto;padding:32px;border-top:4px solid #D6A84F;border-radius:16px;background:#FFFFFF"><div style="margin-bottom:20px;color:${FOREST_GREEN};font-size:20px;font-weight:700">mboa Messenger</div><h1 style="margin:0;color:${FOREST_GREEN};font-size:24px">${escapeHtml(content.heading)}</h1>${code}<div style="height:3px;background:#D6A84F"></div>${paragraphs}${action}</main></body></html>`;
 }
 
 function renderText(content: EmailContent): string {
@@ -142,6 +175,7 @@ function renderText(content: EmailContent): string {
     '',
     ...(content.code ? [content.code, ''] : []),
     ...content.paragraphs,
+    ...(content.actionUrl ? ['', `Consulter le signalement : ${content.actionUrl}`] : []),
     '',
     'mboa',
   ].join('\n');
@@ -151,10 +185,10 @@ function isRetryableStatus(status: number): boolean {
   return status === 429 || status >= 500;
 }
 
-async function deliverEmail(env: EmailBindings, message: EmailMessage): Promise<void> {
+async function deliverEmail(env: EmailBindings, message: EmailMessage): Promise<boolean> {
   const content = createContent(message);
   if (!env.RESEND_API_KEY) {
-    if (env.APP_ENV === 'development') {
+    if (env.APP_ENV === 'development' && message.kind !== 'report') {
       if (message.kind === 'verification' || message.kind === 'password-reset') {
         console.info('Authentication email code (development only)', {
           kind: message.kind,
@@ -163,15 +197,15 @@ async function deliverEmail(env: EmailBindings, message: EmailMessage): Promise<
       } else {
         console.info('Authentication email skipped (development only)', { kind: message.kind });
       }
-      return;
+      return true;
     }
-    console.error('Authentication email delivery is not configured.', { kind: message.kind });
-    return;
+    console.error('Email delivery is not configured.', { kind: message.kind });
+    return false;
   }
 
   if (!env.EMAIL_FROM) {
-    console.error('Authentication email sender is not configured.', { kind: message.kind });
-    return;
+    console.error('Email sender is not configured.', { kind: message.kind });
+    return false;
   }
 
   for (let attempt = 1; attempt <= MAX_SEND_ATTEMPTS; attempt += 1) {
@@ -181,6 +215,7 @@ async function deliverEmail(env: EmailBindings, message: EmailMessage): Promise<
         headers: {
           Authorization: `Bearer ${env.RESEND_API_KEY}`,
           'Content-Type': 'application/json',
+          ...(message.kind === 'report' ? { 'Idempotency-Key': `report-${message.reportId}` } : {}),
         },
         body: JSON.stringify({
           from: env.EMAIL_FROM,
@@ -190,27 +225,28 @@ async function deliverEmail(env: EmailBindings, message: EmailMessage): Promise<
           text: renderText(content),
         }),
       });
-      if (response.ok) return;
+      if (response.ok) return true;
       if (!isRetryableStatus(response.status) || attempt === MAX_SEND_ATTEMPTS) {
-        console.error('Authentication email delivery failed.', {
+        console.error('Email delivery failed.', {
           kind: message.kind,
           status: response.status,
           attempts: attempt,
         });
-        return;
+        return false;
       }
     } catch {
       if (attempt === MAX_SEND_ATTEMPTS) {
-        console.error('Authentication email delivery failed after a network error.', {
+        console.error('Email delivery failed after a network error.', {
           kind: message.kind,
           attempts: attempt,
         });
-        return;
+        return false;
       }
     }
 
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
+  return false;
 }
 
 export function queueEmail(
@@ -219,4 +255,11 @@ export function queueEmail(
   message: EmailMessage,
 ): void {
   executionContext.waitUntil(deliverEmail(env, message));
+}
+
+export function deliverReportEmail(
+  env: EmailBindings,
+  message: Extract<EmailMessage, { kind: 'report' }>,
+): Promise<boolean> {
+  return deliverEmail(env, message);
 }

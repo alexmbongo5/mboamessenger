@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
 import type { LanguageCode, LanguagePreference } from '../i18n/languages';
 import type { ThemeMode } from '../theme/tokens';
+import { useSessionLifecycleStore } from './sessionLifecycle';
 
 export type AuthUser = {
   id: string;
@@ -42,6 +43,7 @@ type AuthState = {
   updateUser: (user: AuthUser) => void;
   setLanguagePreference: (preference: LanguagePreference) => void;
   clearSession: () => void;
+  clearAccountSession: () => void;
   setThemeMode: (mode: ThemeMode) => void;
   setNotificationsEnabled: (enabled: boolean) => void;
   setPushPromptCompleted: (completed: boolean) => void;
@@ -85,12 +87,15 @@ export const useAuthStore = create<AuthState>()(
       showOnlineStatus: true,
       textSize: 'medium',
       hydrated: false,
-      setSession: (accessToken, user) => set((state) => ({
-        accessToken,
-        user,
-        languagePreference: state.languagePreference === 'device' ? 'device' : 'account',
-        pushPromptCompleted: state.user?.id === user.id ? state.pushPromptCompleted : false,
-      })),
+      setSession: (accessToken, user) => {
+        useSessionLifecycleStore.getState().resetSession();
+        set((state) => ({
+          accessToken,
+          user,
+          languagePreference: state.languagePreference === 'device' ? 'device' : 'account',
+          pushPromptCompleted: state.user?.id === user.id ? state.pushPromptCompleted : false,
+        }));
+      },
       setCsrfToken: (csrfToken) => set({ csrfToken }),
       updateUser: (user) => set({ user }),
       setLanguagePreference: (languagePreference) => set({ languagePreference }),
@@ -99,6 +104,21 @@ export const useAuthStore = create<AuthState>()(
         csrfToken: null,
         user: null,
         pushPromptCompleted: false,
+      }),
+      clearAccountSession: () => set({
+        accessToken: null,
+        csrfToken: null,
+        user: null,
+        languagePreference: 'device',
+        themeMode: 'system',
+        notificationsEnabled: true,
+        pushPromptCompleted: false,
+        notificationPreviewEnabled: true,
+        notificationSoundEnabled: true,
+        notificationVibrationEnabled: true,
+        readReceiptsEnabled: true,
+        showOnlineStatus: true,
+        textSize: 'medium',
       }),
       setThemeMode: (themeMode) => set({ themeMode }),
       setNotificationsEnabled: (notificationsEnabled) => set({ notificationsEnabled }),

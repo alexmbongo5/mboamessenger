@@ -9,17 +9,20 @@ import type {
   ConversationStatePatch,
   Post,
   PostComment,
+  ReportSubmission,
   Story,
   StoryFeed,
   StoryGroup,
   StorySyncSnapshot,
 } from '../api/client';
+import { fetchSessionResource } from '../store/sessionLifecycle';
 import {
   isVisibleInConversationFilter,
   sortGroupConversations,
   type LocalConversationFilter,
 } from './conversationFilters';
 import { buildStoryMergePlan } from './storySyncPolicy';
+import { getQueuedMessageStatus } from './messageDelivery';
 
 export type OutboxItem = {
   id: string;
@@ -146,6 +149,15 @@ export type PostOutboxItem = {
   attempts: number;
   nextAttemptAt: number;
   lastError?: string;
+};
+
+export type ReportOutboxItem = {
+  id: string;
+  userId: string;
+  submission: ReportSubmission;
+  createdAt: string;
+  attempts: number;
+  nextAttemptAt: number;
 };
 
 type LocalConversation = Conversation & { avatarUrl: string | null };
@@ -387,6 +399,30 @@ async function getSqlite(): Promise<SQLiteDatabase> {
           PRAGMA user_version = 8;
         `);
       }
+      if ((version?.user_version ?? 0) < 9) {
+        await database.execAsync(`
+          CREATE TABLE notified_messages (
+            message_id TEXT PRIMARY KEY NOT NULL,
+            expires_at INTEGER NOT NULL
+          );
+          CREATE INDEX notified_messages_expiry ON notified_messages(expires_at);
+          PRAGMA user_version = 9;
+        `);
+      }
+      if ((version?.user_version ?? 0) < 10) {
+        await database.execAsync(`
+          CREATE TABLE report_outbox (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at INTEGER NOT NULL DEFAULT 0
+          );
+          CREATE INDEX report_outbox_order ON report_outbox(user_id, created_at, id);
+          PRAGMA user_version = 10;
+        `);
+      }
       return database;
     })().catch((error: unknown) => {
       sqlitePromise = undefined;
@@ -396,10 +432,26 @@ async function getSqlite(): Promise<SQLiteDatabase> {
   return sqlitePromise;
 }
 
+export async function claimNotifiedMessage(messageId: string): Promise<boolean> {
+  const database = await getSqlite();
+  const now = Date.now();
+  let claimed = false;
+  await database.withTransactionAsync(async () => {
+    await database.runAsync('DELETE FROM notified_messages WHERE expires_at <= ?', now);
+    const result = await database.runAsync(
+      'INSERT OR IGNORE INTO notified_messages (message_id, expires_at) VALUES (?, ?)',
+      messageId,
+      now + 7 * 24 * 60 * 60 * 1000,
+    );
+    claimed = result.changes > 0;
+  });
+  return claimed;
+}
+
 function openIndexedDb(): Promise<IDBDatabase> {
   if (!indexedDbPromise) {
     indexedDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(databaseName, 8);
+      const request = indexedDB.open(databaseName, 9);
       request.onupgradeneeded = () => {
         const database = request.result;
         if (!database.objectStoreNames.contains('conversations')) {
@@ -461,6 +513,11 @@ function openIndexedDb(): Promise<IDBDatabase> {
           const postOutbox = database.createObjectStore('post_outbox', { keyPath: 'id' });
           postOutbox.createIndex('userId', 'userId');
           postOutbox.createIndex('createdAt', 'createdAt');
+        }
+        if (!database.objectStoreNames.contains('report_outbox')) {
+          const reportOutbox = database.createObjectStore('report_outbox', { keyPath: 'id' });
+          reportOutbox.createIndex('userId', 'userId');
+          reportOutbox.createIndex('createdAt', 'createdAt');
         }
       };
       request.onsuccess = () => resolve(request.result);
@@ -1913,7 +1970,9 @@ export async function updateQueuedMessage(
 ): Promise<void> {
   const messages = await getLocalMessages(item.conversationId);
   const message = messages.find((entry) => entry.id === item.id);
-  if (message) await upsertMessage({ ...message, status });
+  if (message) {
+    await upsertMessage({ ...message, status: getQueuedMessageStatus(message.status, status) });
+  }
   if (Platform.OS !== 'web') {
     const database = await getSqlite();
     if (status === 'failed') {
@@ -3128,6 +3187,62 @@ export async function enqueuePostOperation(item: PostOutboxItem): Promise<void> 
   notifyChanged();
 }
 
+export async function enqueueReport(item: ReportOutboxItem): Promise<void> {
+  if (Platform.OS !== 'web') {
+    const database = await getSqlite();
+    await database.runAsync(
+      `INSERT INTO report_outbox(id, user_id, payload, created_at, attempts, next_attempt_at)
+       VALUES(?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, attempts=excluded.attempts,
+         next_attempt_at=excluded.next_attempt_at`,
+      item.id, item.userId, JSON.stringify(item), item.createdAt, item.attempts, item.nextAttemptAt,
+    );
+  } else {
+    const database = await openIndexedDb();
+    const transaction = database.transaction('report_outbox', 'readwrite');
+    transaction.objectStore('report_outbox').put(item);
+    await new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error ?? new Error('Impossible de mettre le signalement en attente.'));
+    });
+  }
+  notifyChanged();
+}
+
+export async function getReportOutbox(userId: string): Promise<ReportOutboxItem[]> {
+  if (Platform.OS !== 'web') {
+    const database = await getSqlite();
+    const rows = await database.getAllAsync<{ payload: string }>(
+      'SELECT payload FROM report_outbox WHERE user_id = ? ORDER BY created_at, id',
+      userId,
+    );
+    return rows.flatMap((row) => {
+      try { return [JSON.parse(row.payload) as ReportOutboxItem]; } catch { return []; }
+    });
+  }
+  const database = await openIndexedDb();
+  const rows = await requestResult<ReportOutboxItem[]>(
+    database.transaction('report_outbox', 'readonly').objectStore('report_outbox').index('userId').getAll(userId),
+  );
+  return rows.sort((first, second) => first.createdAt.localeCompare(second.createdAt));
+}
+
+export async function removeReportOutboxItem(id: string): Promise<void> {
+  if (Platform.OS !== 'web') {
+    const database = await getSqlite();
+    await database.runAsync('DELETE FROM report_outbox WHERE id = ?', id);
+  } else {
+    const database = await openIndexedDb();
+    const transaction = database.transaction('report_outbox', 'readwrite');
+    transaction.objectStore('report_outbox').delete(id);
+    await new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error ?? new Error('Impossible de confirmer la synchronisation du signalement.'));
+    });
+  }
+  notifyChanged();
+}
+
 export async function getPostOutbox(userId: string): Promise<PostOutboxItem[]> {
   if (Platform.OS !== 'web') {
     const database = await getSqlite();
@@ -3259,7 +3374,7 @@ export async function cacheMedia(key: string, sourceUrl: string, fileName?: stri
     return { uri: file.uri, size };
   }
   const database = await openIndexedDb();
-  const response = await fetch(sourceUrl);
+  const response = await fetchSessionResource(sourceUrl);
   if (!response.ok) throw new Error(`Le média n’a pas pu être téléchargé (HTTP ${response.status}).`);
   const blob = await response.blob();
   const transaction = database.transaction('media_cache', 'readwrite');
@@ -3365,7 +3480,7 @@ export async function persistPendingAudio(messageId: string, uri: string): Promi
     if (!file.exists) throw new Error('L’enregistrement vocal n’est plus disponible sur cet appareil.');
     return uri;
   }
-  const response = await fetch(uri);
+  const response = await fetchSessionResource(uri);
   if (!response.ok) throw new Error('Impossible de conserver l’enregistrement vocal dans le navigateur.');
   const blob = await response.blob();
   if (blob.size === 0) throw new Error('L’enregistrement vocal est vide.');
@@ -3388,7 +3503,7 @@ export async function getPendingAudioSource(uri: string): Promise<{ uri: string;
     return { uri, size: file.size };
   }
   if (!uri.startsWith(localAudioPrefix)) {
-    const response = await fetch(uri);
+    const response = await fetchSessionResource(uri);
     if (!response.ok) throw new Error('Impossible de lire le vocal enregistré.');
     const blob = await response.blob();
     return { uri, blob, size: blob.size };
@@ -3452,7 +3567,7 @@ export async function persistPendingImage(
     await source.copy(destination);
     return destination.uri;
   }
-  const response = await fetch(uri);
+  const response = await fetchSessionResource(uri);
   if (!response.ok) throw new Error('Impossible de conserver la photo dans le navigateur.');
   const blob = await response.blob();
   if (blob.size === 0) throw new Error('La photo sélectionnée est vide.');
@@ -3475,7 +3590,7 @@ export async function getPendingImageSource(uri: string): Promise<{ uri: string;
     return { uri, size: file.size };
   }
   if (!uri.startsWith(localImagePrefix)) {
-    const response = await fetch(uri);
+    const response = await fetchSessionResource(uri);
     if (!response.ok) throw new Error('Impossible de lire la photo sélectionnée.');
     const blob = await response.blob();
     return { uri, blob, size: blob.size };
@@ -3540,7 +3655,7 @@ export async function persistPendingVideo(
     await source.copy(destination);
     return destination.uri;
   }
-  const response = await fetch(uri);
+  const response = await fetchSessionResource(uri);
   if (!response.ok) throw new Error('Impossible de conserver la vidéo dans le navigateur.');
   const blob = await response.blob();
   if (blob.size === 0) throw new Error('La vidéo sélectionnée est vide.');
@@ -3563,7 +3678,7 @@ export async function getPendingVideoSource(uri: string): Promise<{ uri: string;
     return { uri, size: file.size };
   }
   if (!uri.startsWith(localVideoPrefix)) {
-    const response = await fetch(uri);
+    const response = await fetchSessionResource(uri);
     if (!response.ok) throw new Error('Impossible de lire la vidéo sélectionnée.');
     const blob = await response.blob();
     return { uri, blob, size: blob.size };
@@ -3630,7 +3745,7 @@ export async function persistPendingDocument(
     await source.copy(destination);
     return destination.uri;
   }
-  const response = await fetch(uri);
+  const response = await fetchSessionResource(uri);
   if (!response.ok) throw new Error('Impossible de conserver le document dans le navigateur.');
   const blob = await response.blob();
   if (blob.size === 0) throw new Error('Le document sélectionné est vide.');
@@ -3653,7 +3768,7 @@ export async function getPendingDocumentSource(uri: string): Promise<{ uri: stri
     return { uri, size: file.size };
   }
   if (!uri.startsWith(localDocumentPrefix)) {
-    const response = await fetch(uri);
+    const response = await fetchSessionResource(uri);
     if (!response.ok) throw new Error('Impossible de lire le document sélectionné.');
     const blob = await response.blob();
     return { uri, blob, size: blob.size };
@@ -3776,39 +3891,31 @@ export async function cacheSentConversationMedia(
 }
 
 export async function clearLocalData(): Promise<void> {
-  const conversations = await getLocalConversations();
-  for (const conversation of conversations) {
-    const messages = await getLocalMessages(conversation.id);
-    for (const message of messages) {
-      if (message.pendingAudio) await removePendingAudio(message.pendingAudio.uri);
-      for (const media of message.pendingImages ?? []) await removePendingImage(media.uri);
-      if (message.pendingVideo) await removePendingVideo(message.pendingVideo);
-      if (message.pendingDocument) await removePendingDocument(message.pendingDocument);
-    }
-  }
   if (Platform.OS !== 'web') {
     const database = await getSqlite();
     await database.withTransactionAsync(async () => {
-      await database.execAsync('DELETE FROM conversations; DELETE FROM messages; DELETE FROM users; DELETE FROM sync_state; DELETE FROM outbox; DELETE FROM deletion_outbox; DELETE FROM tombstones; DELETE FROM media_cache; DELETE FROM stories; DELETE FROM story_authors; DELETE FROM story_views; DELETE FROM story_outbox; DELETE FROM posts_cache; DELETE FROM post_comments_cache; DELETE FROM post_outbox;');
+      await database.execAsync('DELETE FROM conversations; DELETE FROM messages; DELETE FROM users; DELETE FROM sync_state; DELETE FROM outbox; DELETE FROM deletion_outbox; DELETE FROM conversation_state_outbox; DELETE FROM tombstones; DELETE FROM media_cache; DELETE FROM stories; DELETE FROM story_authors; DELETE FROM story_views; DELETE FROM story_outbox; DELETE FROM story_publish_outbox; DELETE FROM posts_cache; DELETE FROM post_comments_cache; DELETE FROM post_outbox; DELETE FROM report_outbox; DELETE FROM notified_messages;');
     });
   } else {
     const database = await openIndexedDb();
     const transaction = database.transaction(
-      ['conversations', 'messages', 'users', 'sync_state', 'outbox', 'deletion_outbox', 'tombstones', 'media_cache', 'pending_media', 'stories', 'story_authors', 'story_views', 'story_outbox', 'posts_cache', 'post_comments_cache', 'post_outbox'],
+      ['conversations', 'messages', 'users', 'sync_state', 'outbox', 'deletion_outbox', 'conversation_state_outbox', 'tombstones', 'media_cache', 'pending_media', 'stories', 'story_authors', 'story_views', 'story_outbox', 'story_publish_outbox', 'posts_cache', 'post_comments_cache', 'post_outbox', 'report_outbox'],
       'readwrite',
     );
-    for (const storeName of ['conversations', 'messages', 'users', 'sync_state', 'outbox', 'deletion_outbox', 'tombstones', 'media_cache', 'pending_media', 'stories', 'story_authors', 'story_views', 'story_outbox', 'posts_cache', 'post_comments_cache', 'post_outbox']) {
+    for (const storeName of ['conversations', 'messages', 'users', 'sync_state', 'outbox', 'deletion_outbox', 'conversation_state_outbox', 'tombstones', 'media_cache', 'pending_media', 'stories', 'story_authors', 'story_views', 'story_outbox', 'story_publish_outbox', 'posts_cache', 'post_comments_cache', 'post_outbox', 'report_outbox']) {
       transaction.objectStore(storeName).clear();
     }
     await new Promise<void>((resolve, reject) => {
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error ?? new Error('Impossible d’effacer les données locales.'));
+      transaction.onabort = () => reject(transaction.error ?? new Error('Impossible d’effacer les données locales.'));
     });
   }
   for (const uri of objectUrls) URL.revokeObjectURL(uri);
   objectUrls.clear();
   pendingAudioObjectUrls.clear();
   pendingImageObjectUrls.clear();
+  pendingVideoObjectUrls.clear();
   if (Platform.OS !== 'web') {
     const mediaDirectory = new Directory(Paths.cache, 'mboa-media');
     if (mediaDirectory.exists) mediaDirectory.delete();

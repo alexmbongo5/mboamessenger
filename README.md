@@ -101,7 +101,7 @@ Cette commande démarre un build EAS distant avec le profil `production-apk`; le
 
 Le lien public est `https://mboamessenger.com/u/<username>`; son seul identifiant est le nom d’utilisateur. Le Worker intercepte `/u/*` et `/.well-known/assetlinks.json` sur le domaine existant, avant la réécriture générale Cloudflare Pages, afin que ces chemins ne chargent jamais l’application Web. Il expose uniquement le nom d’utilisateur, le nom affiché et la photo déjà publique. La page utilise un cache court; les demandes sont aussi limitées par adresse IP dans chaque instance Worker. Ajoute en plus une règle Cloudflare de limitation de débit pour `mboamessenger.com/u/*` afin d’avoir une limite distribuée entre instances.
 
-Android utilise le package `com.mboa.messenger`. L’empreinte publique SHA-256 du certificat EAS du profil `production-apk` est renseignée dans `ANDROID_SHA256_CERT_FINGERPRINT` de `backend/wrangler.toml`. Si le certificat est renouvelé, récupère sa nouvelle empreinte sans partager la clé privée en exécutant depuis `mobile/` :
+Android utilise le package `com.mboa.messenger`. Les empreintes publiques SHA-256 du certificat EAS d’upload et du certificat de signature Play App Signing sont renseignées dans `ANDROID_SHA256_CERT_FINGERPRINT` de `backend/wrangler.toml`. Si un certificat est renouvelé, récupère sa nouvelle empreinte sans partager la clé privée en exécutant depuis `mobile/` :
 
 ```powershell
 npx eas-cli credentials --platform android
@@ -113,7 +113,7 @@ Sélectionne le profil `production-apk`, puis la clé Android/keystore et affich
 keytool -list -v -keystore "C:\chemin\vers\mboa-upload.jks" -alias "ALIAS_DU_CERTIFICAT"
 ```
 
-La valeur `SHA256` (jamais le mot de passe ni le fichier keystore) doit correspondre au certificat qui signe l’APK. Le Worker la publie dans `https://mboamessenger.com/.well-known/assetlinks.json` sous la forme :
+Les valeurs `SHA256` (jamais les mots de passe ni les fichiers keystore) doivent correspondre aux certificats autorisés. Le Worker les publie dans `https://mboamessenger.com/.well-known/assetlinks.json` sous la forme :
 
 ```json
 [
@@ -122,15 +122,18 @@ La valeur `SHA256` (jamais le mot de passe ni le fichier keystore) doit correspo
     "target": {
       "namespace": "android_app",
       "package_name": "com.mboa.messenger",
-      "sha256_cert_fingerprints": ["B8:28:32:0C:B0:27:1C:89:5B:1C:99:ED:B9:18:E4:21:CA:89:BF:51:FB:E3:4F:14:45:09:C9:BE:B0:A5:09:57"]
+      "sha256_cert_fingerprints": [
+        "B8:28:32:0C:B0:27:1C:89:5B:1C:99:ED:B9:18:E4:21:CA:89:BF:51:FB:E3:4F:14:45:09:C9:BE:B0:A5:09:57",
+        "79:FB:A6:E0:28:AD:8A:CC:61:EC:51:7F:ED:39:07:54:43:E5:6A:11:DC:BC:BF:D6:A7:E1:42:E0:B0:32:54:93"
+      ]
     }
   }
 ]
 ```
 
-La configuration Worker contient maintenant cette empreinte; après déploiement, l’association Android ne sera vérifiée que si l’APK installé est signé par ce même certificat. Si l’app est publiée plus tard avec Play App Signing, ajoute aussi l’empreinte du certificat de signature Play affichée dans Play Console; elle peut différer de la clé EAS utilisée pour téléverser l’AAB.
+La configuration Worker contient maintenant les deux empreintes; après déploiement, l’association Android est vérifiée pour les installations signées par la clé EAS d’upload ou par le certificat de signature Play App Signing.
 
-L’app n’est pas encore publiée sur Play Store ou App Store et aucun APK public n’est fourni dans le dépôt. Le lien Android centralisé pointe vers `/download/android`; cette page explique l’autorisation temporaire de sources inconnues et sert l’objet R2 `downloads/mboa-messenger.apk` du bucket `mboa-status-media`. Après le build, charge l’APK depuis `backend/` :
+La publication Play Store est disponible. Le lien Android centralisé pointe directement vers la fiche Google Play `https://play.google.com/store/apps/details?id=com.mboa.messenger`. Le téléchargement APK direct reste disponible sur `/download/android` pour les installations hors Play Store et sert l’objet R2 `downloads/mboa-messenger.apk` du bucket `mboa-status-media`. Après le build, charge l’APK depuis `backend/` :
 
 ```powershell
 npx wrangler r2 object put mboa-status-media/downloads/mboa-messenger.apk --file "C:\chemin\vers\mboa-messenger.apk" --content-type application/vnd.android.package-archive
@@ -198,6 +201,15 @@ npm run deploy:prod
 ```
 
 `npm run deploy:prod` crée une sauvegarde D1, applique les migrations `--remote` en attente, déploie le Worker puis lance les vérifications de production. Il exige un terminal interactif et la saisie exacte `OUI`. Ne le lancer qu’après validation des tests et par une personne autorisée. Reconstruire Android avec `npm run build:production:android` depuis `mobile/`, iOS avec `eas build --profile production --platform ios`, et exporter le Web avec `npx expo export --platform web`.
+
+Pour exporter l’application Web de production avec ses pages légales, puis la publier sur le domaine principal Cloudflare Pages, depuis la racine :
+
+```powershell
+npm run build:web:prod --workspace @mboa/mobile
+node .\node_modules\wrangler\bin\wrangler.js pages deploy mobile\dist --project-name mboa-messenger --branch main
+```
+
+Le changement de `TERMS_VERSION` exige une nouvelle version Android/iOS pour faire accepter les Conditions mises à jour aux utilisateurs de ces clients.
 
 Vérifications manuelles Android, iOS et Web : publier une photo légère, une photo lourde et une vidéo ; confirmer que l’auteur voit immédiatement le média et la progression, qu’un second compte ne le voit qu’après finalisation, puis vérifier sortie de l’écran, mode avion/reconnexion, échec/réessai et suppression pendant l’envoi. Vérifier également la miniature avant lecture et observer dans l’onglet réseau Web que les vidéos non lues ne dépassent pas le chargement metadata/miniature. Ces essais sur appareils/navigateurs réels restent à effectuer.
 
